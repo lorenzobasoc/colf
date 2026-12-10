@@ -12,23 +12,13 @@ It talks over HTTP to two separate modules:
 
 ## What it does
 
-- **Expenses**: I send a message such as `"coffee 3.50 yesterday"` or `"dinner 42,
-  split in half"`. Colf proposes the expense (date, category, amount, shared or not)
-  and saves it right away. Any currency is converted to EUR by money-ledger.
-- **Rollback**: every save shows a card with a **Rollback** button for two minutes.
-- **Health diary**: `"slept badly"` logs sleep, `"30 min run, 5 km"` logs an activity.
-  Colf reads the current day first, so `"two more beers"` adds to the drink count and
-  `"three in total"` sets it.
-- **Meal photos**: a photo of a dish gets an estimate of protein, vegetable portions
-  and protein sources, and is saved as a meal without asking. A caption takes
-  precedence over the estimate.
-- **Receipts**: a photo of a receipt is saved as an expense.
-- **Questions**: `"how much did I spend this month?"` or `"what did I log on
-  Tuesday?"` read the data from the services.
-- **Corrections**: the bot cannot edit or delete a saved expense. I use Rollback or
-  fix it by hand in money-ledger.
+- **Chat**: I talk to it in plain language, with text or photos, and it figures out
+  what to do.
+- **Expenses**: it records what I spend and answers questions about it.
+- **Health diary**: it logs how my days go, from sleep to meals and exercise.
+- **Rollback**: anything it saves can be undone with one tap.
 
-Colf answers in Italian, and only in my own Telegram chat.
+Each capability lives in its own service: Colf is only the agent that connects them.
 
 ## How it works
 
