@@ -1,0 +1,291 @@
+import asyncio
+import json
+import os
+from datetime import date, datetime, timedelta, timezone
+from types import SimpleNamespace
+
+import pytest
+
+from colf.chat import chat_log
+from colf.chat.agent import AgentError, Turn
+from colf.chat.bot import ChatBot, build_application
+from colf.chat.pillars import PillarsChange
+from colf.chat.state import ChatState
+
+pytestmark = pytest.mark.anyio
+CHAT = 42
+NOW = datetime(2026, 12, 9, 5, 0, tzinfo=timezone.utc)
+ITEM = {"date": "2026-12-09", "description": "cena @​mario", "category": "Food label", "personal_eur": "5.50",
+        "shared_eur": "0.00", "shared": False, "amount": "200", "currency": "USD"}
+ENTRY = {"change": PillarsChange("drink", date(2026, 12, 9), {"drink_id": 1, "count": 2}),
+         "label": "🍺 Birra 330 ml: da 0 a 2", "before": 0}
+
+
+def turn(text="ok", exp=None, exp_err=(), pil=None, pil_err=(), tools=()):
+    return Turn(text, exp, list(exp_err), pil, list(pil_err), list(tools))
+
+
+class FakeAgent:
+    def __init__(self, *results):
+        self.results, self.calls, self.gate = list(results), [], None
+
+    async def run(self, message, image=None):
+        self.calls.append(message)
+        self.image = image
+        if self.gate:
+            await self.gate.wait()
+        r = self.results.pop(0)
+        if isinstance(r, Exception):
+            raise r
+        return r
+
+
+class FakeBot:
+    def __init__(self):
+        self.sent, self.edits, self.actions, self.next_id = [], [], [], 100
+
+    async def send_message(self, chat_id, text, reply_markup=None):
+        self.next_id += 1
+        self.sent.append({"chat_id": chat_id, "text": text, "markup": reply_markup, "id": self.next_id})
+        return SimpleNamespace(message_id=self.next_id)
+
+    async def edit_message_text(self, text, chat_id, message_id, reply_markup=None):
+        self.edits.append({"id": message_id, "text": text, "markup": reply_markup})
+
+    async def edit_message_reply_markup(self, chat_id, message_id, reply_markup=None):
+        self.edits.append({"id": message_id, "text": None, "markup": reply_markup})
+
+    async def send_chat_action(self, chat_id, action):
+        self.actions.append(action)
+
+
+class Query:
+    def __init__(self, data, message_id):
+        self.data, self.message, self.answers = data, SimpleNamespace(message_id=message_id), []
+
+    async def answer(self, text=None, **kw):
+        self.answers.append(text)
+
+
+def msg(text, chat=CHAT):
+    return SimpleNamespace(effective_chat=SimpleNamespace(id=chat), message=SimpleNamespace(text=text),
+                           callback_query=None)
+
+
+def cb(data, message_id, chat=CHAT):
+    return SimpleNamespace(effective_chat=SimpleNamespace(id=chat), message=None, callback_query=Query(data, message_id))
+
+
+class Env:
+    def __init__(self, tmp_path, *results, commit_error=None, remove_error=None, undo_seconds=60):
+        self.agent = FakeAgent(*results)
+        self.committed, self.removed, self.applied = [], [], []
+        self.state = ChatState(tmp_path / "state.json")
+        self.log = tmp_path / "log.jsonl"
+        self.tg = FakeBot()
+        self.ctx = SimpleNamespace(bot=self.tg, chat_data={})
+        self.commit_error, self.remove_error = commit_error, remove_error
+
+        def commit(items):
+            if self.commit_error:
+                raise self.commit_error
+            self.committed.append(items)
+
+        def remove(items):
+            if self.remove_error:
+                raise self.remove_error
+            self.removed.append(items)
+
+        def apply(entries):
+            self.applied.append(entries)
+            for e in entries:
+                e["undo"] = {**ENTRY, "label": "inversa di " + e["label"]}
+            return [(e["label"], True, "ok") for e in entries]
+
+        self.bot = ChatBot(self.agent, commit, remove, apply, self.state, CHAT, "Alex", self.log, now=lambda: NOW,
+                           undo_seconds=undo_seconds)
+
+    def cards(self):
+        return [m for m in self.tg.sent if m["markup"] is not None]
+
+    async def tap(self, card):
+        q = cb(card["markup"].inline_keyboard[0][0].callback_data, card["id"])
+        await self.bot.on_callback(q, self.ctx)
+        return q.callback_query.answers
+
+
+async def test_other_chat_ids_ignored(tmp_path):
+    e = Env(tmp_path, turn())
+    await e.bot.on_message(msg("ciao", chat=7), e.ctx)
+    await e.bot.on_callback(cb("exp:undo:x", 1, chat=7), e.ctx)
+    await e.bot.on_new(msg("/nuova", chat=7), e.ctx)
+    assert e.agent.calls == [] and e.tg.sent == [] and e.tg.edits == []
+
+
+async def test_busy_while_agent_running(tmp_path):
+    e = Env(tmp_path, turn("primo"))
+    e.agent.gate = asyncio.Event()
+    first = asyncio.create_task(e.bot.on_message(msg("uno"), e.ctx))
+    await asyncio.sleep(0.01)
+    await e.bot.on_message(msg("due"), e.ctx)
+    assert e.tg.sent[-1]["text"] == "⏳ Sto ancora rispondendo…"
+    assert "typing" in e.tg.actions
+    e.agent.gate.set()
+    await first
+    assert e.agent.calls == ["uno"] and e.tg.sent[-1]["text"] == "primo"
+
+
+async def test_writes_immediately_and_offers_rollback(tmp_path):
+    e = Env(tmp_path, turn("ecco", exp=[ITEM], pil=[ENTRY]))
+    await e.bot.on_message(msg("cena 200 euro, 2 birre"), e.ctx)
+    assert len(e.committed) == 1 and len(e.applied) == 1
+    assert e.committed[0][0]["description"] == "cena @mario"
+    exp, pil = e.cards()
+    assert exp["text"].startswith("💸 Spese") and "✅ Scritte sul foglio." in exp["text"]
+    assert pil["text"].startswith("📋 Pillars · oggi") and "✅ 🍺" in pil["text"]
+    assert [b.text for b in exp["markup"].inline_keyboard[0]] == ["↩️ Rollback"]
+
+
+async def test_rollback_expenses_once(tmp_path):
+    e = Env(tmp_path, turn(exp=[ITEM]))
+    await e.bot.on_message(msg("cena"), e.ctx)
+    card = e.cards()[0]
+    await e.tap(card)
+    assert e.removed == e.committed
+    final = e.tg.edits[-1]
+    assert final["id"] == card["id"] and final["markup"] is None and final["text"].startswith("↩️ ROLLBACK FATTO")
+    assert await e.tap(card) == ["Non si può più annullare."] and len(e.removed) == 1
+
+
+async def test_rollback_pillars_applies_inverse(tmp_path):
+    e = Env(tmp_path, turn(pil=[ENTRY]))
+    await e.bot.on_message(msg("2 birre"), e.ctx)
+    await e.tap(e.cards()[0])
+    assert e.applied[1][0]["label"].startswith("inversa di") and "ROLLBACK FATTO" in e.tg.edits[-1]["text"]
+
+
+async def test_rollback_button_expires(tmp_path):
+    e = Env(tmp_path, turn(exp=[ITEM]), undo_seconds=0.01)
+    await e.bot.on_message(msg("cena"), e.ctx)
+    card = e.cards()[0]
+    await asyncio.sleep(0.05)
+    assert e.tg.edits == [{"id": card["id"], "text": None, "markup": None}]
+    assert await e.tap(card) == ["Non si può più annullare."] and e.removed == []
+
+
+async def test_errors_only_are_reported(tmp_path):
+    e = Env(tmp_path, turn("", exp_err=["pizza: data nel futuro"]))
+    await e.bot.on_message(msg("pizza domani"), e.ctx)
+    assert "data nel futuro" in e.tg.sent[-1]["text"] and e.committed == [] and e.cards() == []
+
+
+async def test_failed_write_has_no_rollback(tmp_path):
+    e = Env(tmp_path, turn(exp=[ITEM]), commit_error=RuntimeError("read timeout"))
+    await e.bot.on_message(msg("cena"), e.ctx)
+    assert "Controlla il foglio prima di riprovare" in e.tg.sent[-1]["text"] and e.cards() == []
+
+
+async def test_rollback_blocked_by_sync_can_be_retried(tmp_path):
+    e = Env(tmp_path, turn(exp=[ITEM]), remove_error=TimeoutError("Foglio occupato, riprova tra poco"))
+    await e.bot.on_message(msg("cena"), e.ctx)
+    card = e.cards()[0]
+    await e.tap(card)
+    assert e.tg.edits[-1]["text"].startswith("⚠️ ROLLBACK NON FATTO") and e.tg.edits[-1]["markup"] is not None
+    e.remove_error = None
+    await e.tap(card)
+    assert len(e.removed) == 1
+
+
+async def test_agent_error_message_and_lock_released(tmp_path):
+    e = Env(tmp_path, AgentError("Errore di Claude: controllare login e limiti dell'abbonamento"), turn("di nuovo ok"))
+    e.state.set_session("fake", "vecchia")
+    await e.bot.on_message(msg("uno"), e.ctx)
+    assert "controllare login" in e.tg.sent[-1]["text"]
+    assert e.state.session_for("fake") is None
+    await e.bot.on_message(msg("due"), e.ctx)
+    assert e.agent.calls == ["uno", "due"] and e.tg.sent[-1]["text"] == "di nuovo ok"
+
+
+async def test_long_answer_split(tmp_path):
+    e = Env(tmp_path, turn("x" * 5000))
+    await e.bot.on_message(msg("dimmi tutto"), e.ctx)
+    assert [len(m["text"]) for m in e.tg.sent[1:]] == [4096, 904]
+
+
+async def test_nuova_resets_session(tmp_path):
+    e = Env(tmp_path)
+    e.state.set_session("fake", "s1")
+    await e.bot.on_new(msg("/nuova"), e.ctx)
+    assert e.state.session_for("fake") is None and e.tg.sent
+
+
+async def test_log_records_message_and_outcome(tmp_path):
+    e = Env(tmp_path, turn(exp=[ITEM], tools=["proponi_spese"]))
+    await e.bot.on_message(msg("cena 200 euro"), e.ctx)
+    await e.tap(e.cards()[0])
+    lines = [json.loads(l) for l in e.log.read_text().splitlines()]
+    assert [l["outcome"] for l in lines] == [None, "written", "undone"]
+    assert lines[0]["text"] == "cena 200 euro" and lines[0]["tools"] == ["proponi_spese"] and lines[0]["proposals"] == ["exp"]
+    assert os.stat(e.log).st_mode & 0o777 == 0o600
+
+
+def test_log_prune_drops_old_lines(tmp_path):
+    path = tmp_path / "log.jsonl"
+    chat_log.append(path, {"ts": (NOW - timedelta(days=91)).isoformat(), "text": "vecchio"})
+    chat_log.append(path, {"ts": (NOW - timedelta(days=89)).isoformat(), "text": "recente"})
+    chat_log.prune(path, NOW)
+    assert [json.loads(l)["text"] for l in path.read_text().splitlines()] == ["recente"]
+    assert os.stat(path).st_mode & 0o777 == 0o600
+
+
+def test_build_application_concurrent():
+    app = build_application("123:abc", ChatBot(FakeAgent(), None, None, None, None, CHAT, "Alex", None))
+    assert app.concurrent_updates > 1 and app.handlers
+
+
+def test_edited_messages_not_handled():
+    from telegram import Chat, Message, Update
+    from telegram.ext import MessageHandler
+    app = build_application("123:abc", ChatBot(FakeAgent(), None, None, None, None, CHAT, "Alex", None))
+    handler = next(h for h in app.handlers[0] if isinstance(h, MessageHandler))
+    m = Message(1, datetime(2026, 12, 9, tzinfo=timezone.utc), Chat(CHAT, "private"), text="ciao")
+    assert handler.check_update(Update(1, message=m))
+    assert not handler.check_update(Update(2, edited_message=m))
+
+
+async def test_acknowledges_before_working(tmp_path):
+    e = Env(tmp_path, turn("ok"))
+    e.agent.gate = asyncio.Event()
+    task = asyncio.create_task(e.bot.on_message(msg("ciao"), e.ctx))
+    await asyncio.sleep(0.01)
+    assert [m["text"] for m in e.tg.sent] == ["👀 Ricevuto, ci penso…"]
+    e.agent.gate.set()
+    await task
+
+
+async def test_photo_is_downloaded_and_sent_to_agent(tmp_path):
+    e = Env(tmp_path, turn("", pil=[ENTRY]))
+
+    class File:
+        async def download_as_bytearray(self):
+            return bytearray(b"jpeg")
+
+    class Photo:
+        async def get_file(self):
+            return File()
+
+    update = msg(None)
+    update.message.photo, update.message.caption = [Photo()], "pranzo"
+    await e.bot.on_message(update, e.ctx)
+    assert e.agent.calls == ["[foto] pranzo"] and e.agent.image == b"jpeg"
+    assert e.tg.sent[0]["text"] == "📷 Foto ricevuta, la guardo…" and len(e.tg.sent) == 2 and e.cards()
+
+
+async def test_rollback_after_restart_says_so_in_the_message(tmp_path):
+    e = Env(tmp_path)
+    q = cb("pil:undo:perso", 5)
+    q.callback_query.message.text = "📋 Pillars · oggi"
+    await e.bot.on_callback(q, e.ctx)
+    edit = e.tg.edits[-1]
+    assert edit["id"] == 5 and edit["markup"] is None
+    assert edit["text"].startswith("⚠️ ROLLBACK NON FATTO") and "📋 Pillars · oggi" in edit["text"]

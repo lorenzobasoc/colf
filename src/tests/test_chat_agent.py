@@ -1,0 +1,92 @@
+import asyncio
+from datetime import datetime, timezone
+from pathlib import Path
+
+import pytest
+
+from colf.chat.agent import Agent, AgentError
+from colf.chat.pillars import PillarsClient
+from colf.chat.providers.base import AgentResult, ProviderError
+from colf.chat.state import ChatState
+from colf.chat.tools import AgentDeps
+
+from test_chat_tools import SPESA, Expenses, Pillars
+
+pytestmark = pytest.mark.anyio
+NOW = datetime(2026, 12, 9, 20, 0, tzinfo=timezone.utc)
+
+
+class FakeProvider:
+    def __init__(self, name="fake", session="s1", delay=0, error=None):
+        self.name, self.session, self.delay, self.error, self.calls = name, session, delay, error, []
+
+    async def run(self, message, system_prompt, tools, session, image=None):
+        self.calls.append({"message": message, "system": system_prompt, "session": session})
+        if self.delay:
+            await asyncio.sleep(self.delay)
+        if self.error:
+            raise self.error
+        registra = next(t for t in tools if t.name == "registra")
+        await registra.handler({"spese": [SPESA]})
+        return AgentResult(text="fatto", session=self.session)
+
+
+def deps(tmp_path):
+    return AgentDeps(expenses=Expenses(), pillars=PillarsClient(Pillars()),
+                     state=ChatState(tmp_path / "s.json"), now=lambda: NOW)
+
+
+async def test_session_saved_and_resumed(tmp_path):
+    d, p = deps(tmp_path), FakeProvider()
+    turn = await Agent(p, d, 5).run("cena 400 euro")
+    assert turn.text == "fatto" and len(turn.expenses) == 1 and turn.pillars is None
+    await Agent(p, d, 5).run("altro")
+    assert [c["session"] for c in p.calls] == [None, "s1"]
+    system = p.calls[0]["system"]
+    assert "2026-12-09" in system and "fuso UTC" in system and "Food label" in system
+
+
+async def test_categories_down_turn_goes_on_without_expenses(tmp_path):
+    d = deps(tmp_path)
+    d.expenses = Expenses(fail=True)
+    p = FakeProvider()
+    turn = await Agent(p, d, 5).run("cena")
+    assert turn.text == "fatto" and "Spese non disponibili" in p.calls[0]["system"]
+    assert "Food label" not in p.calls[0]["system"]
+
+
+async def test_session_reset_when_provider_changes(tmp_path):
+    d = deps(tmp_path)
+    await Agent(FakeProvider("a", "sa"), d, 5).run("x")
+    other = FakeProvider("b", "sb")
+    await Agent(other, d, 5).run("y")
+    assert other.calls[0]["session"] is None
+
+
+async def test_timeout_raises_agent_error(tmp_path):
+    with pytest.raises(AgentError) as e:
+        await Agent(FakeProvider(delay=1), deps(tmp_path), 0.05).run("x")
+    assert "tempo" in e.value.user_message
+
+
+async def test_provider_error_becomes_agent_error(tmp_path):
+    with pytest.raises(AgentError) as e:
+        await Agent(FakeProvider(error=ProviderError("Login richiesto")), deps(tmp_path), 5).run("x")
+    assert e.value.user_message == "Login richiesto"
+
+
+def test_agent_module_imports_no_provider_sdk():
+    chat = Path(__file__).resolve().parents[1] / "colf" / "chat"
+    for name in ("agent.py", "tools.py", "config.py", "bot.py", "prompt.md"):
+        f = chat / name
+        if f.exists():
+            assert "claude_agent_sdk" not in f.read_text(encoding="utf-8"), name
+    users = [f.relative_to(chat) for f in chat.rglob("*.py") if "claude_agent_sdk" in f.read_text(encoding="utf-8")]
+    assert users == [Path("providers/claude_sdk.py")]
+
+
+async def test_session_with_other_tools_not_resumed(tmp_path):
+    d, p = deps(tmp_path), FakeProvider()
+    d.state.set_session("fake:proponi_pillars,proponi_spese", "vecchia")
+    await Agent(p, d, 5).run("x")
+    assert p.calls[0]["session"] is None

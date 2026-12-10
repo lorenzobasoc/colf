@@ -1,0 +1,26 @@
+[Unit]
+Description=Colf Telegram chat bot
+Wants=network-online.target money-ledger.service
+After=network-online.target money-ledger.service
+
+[Service]
+Type=simple
+User=colf
+Group=colf
+WorkingDirectory=/opt/colf
+EnvironmentFile=/etc/colf/chat.env
+Environment=PYTHONPATH=/opt/colf/src
+Environment=CHAT_STATE_PATH=/var/lib/colf/chat-state.json
+Environment=CHAT_LOG_PATH=/var/lib/colf/chat-log.jsonl
+StateDirectory=colf
+UMask=0077
+ExecStart=/opt/colf/.venv/bin/python -m colf.chat
+Restart=on-failure
+RestartSec=15
+MemoryMax=400M
+NoNewPrivileges=true
+# /tmp privata per la cartella di lavoro dell'agente; le sessioni restano in /var/lib/colf/.claude
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

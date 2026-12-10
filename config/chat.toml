@@ -1,0 +1,15 @@
+# Fornitori della chat. Cambiare fornitore = cambiare `provider` (e modello o URL) qui.
+# I segreti restano nell'ambiente (es. ROUTER_API_KEY), mai in questo file.
+
+[agent]
+provider = "claude-agent-sdk"   # chiave del registro AGENTS (src/colf/chat/providers/__init__.py)
+model = "claude-sonnet-5-5"
+effort = "low"                  # poco ragionamento: deve solo capire cosa chiamare
+timeout_s = 120
+max_turns = 12
+
+[router]                        # fase 2; in fase 1 solo "none"
+provider = "none"
+url = ""
+threshold = 0.9
+timeout_s = 2

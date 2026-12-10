@@ -1,0 +1,14 @@
+[project]
+name = "colf"
+version = "0.1.0"
+description = "CoLF"
+readme = "README.md"
+requires-python = ">=3.13"
+dependencies = [
+    "claude-agent-sdk",
+    "python-telegram-bot[job-queue]>=21",
+    "python-dotenv>=1.0.0",
+]
+
+[dependency-groups]
+dev = ["pytest>=8.0"]
