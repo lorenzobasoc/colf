@@ -1,15 +1,14 @@
 # colf
 
 Colf is my personal assistant, controlled via Telegram. It is an agent powered by
-**Claude**, through a Claude Code subscription login (no API key). I write to it in
+a cloud LLM. I write to it in
 plain language, with text or photos, and it writes into my own services: expenses
-and the health diary are not stored by Colf.
+and the health diary.
 
-It talks over HTTP to two separate modules, each with its own token:
+It talks over HTTP to two separate modules:
 
 - [money-ledger](https://github.com/lorenzobasoc/money-ledger) for **expenses**;
-- **health-pillars** (Pillars) for my **health diary**: sleep, mood, exercise, meals,
-  drinks and activities.
+- **health-pillars** (Pillars) for my **health diary**: sleep, mood, exercise, meals and activities.
 
 ## What it does
 
