@@ -209,6 +209,17 @@ def test_http_error_detail_is_opt_in(monkeypatch, body, flag, expected):
     assert str(exc.value) == expected
 
 
+def test_http_sends_back_the_decimals_it_read(monkeypatch):
+    sent = []
+    def fake(req, timeout):
+        sent.append(req.data)
+        return BytesIO(b'{"km": 4.93, "splits": [{"km": 0.93}], "amount": "12.50"}')
+    monkeypatch.setattr(http, "urlopen", fake)
+    request = http.json_client("http://x")
+    request("PUT", "/p", request("GET", "/p"))  # un rollback rimanda ciò che ha letto
+    assert sent[-1] == b'{"km": 4.93, "splits": [{"km": 0.93}], "amount": "12.50"}'
+
+
 def test_apply_builds_the_inverse_of_each_write():
     fake, c = make(day=day_json(sleep="ok", walk=False, meals=[
         {"id": 5, "description": "pasta", "protein": 25, "veg": 1, "sources": []}]))
@@ -289,6 +300,8 @@ def test_run_question_about_stitch_only_when_not_said_and_written():
     entry = {"change": PillarsChange("activity_add", D, run), "label": "x", "before": None}
     assert "Fitta? Se sì, a che minuto?" in pillars_card([entry], [("x", True, "ok")], [], "mer 9 dic")
     assert "Fitta?" not in pillars_card([entry], [("x", False, "errore")], [], "mer 9 dic")
+    null = {"change": PillarsChange("activity_add", D, {**run, "stitch": None}), "label": "x", "before": None}
+    assert "Fitta? Se sì, a che minuto?" in pillars_card([null], [("x", True, "ok")], [], "mer 9 dic")
     said = {"change": PillarsChange("activity_add", D, {**run, "stitch": False}), "label": "x", "before": None}
     assert "Fitta?" not in pillars_card([said], [("x", True, "ok")], [], "mer 9 dic")
     trek = {"change": PillarsChange("activity_add", D, {"kind": "trekking", "minutes": 60, "km": 4}), "label": "x",

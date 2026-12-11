@@ -20,7 +20,8 @@ def _detail(error: HTTPError) -> str:
 def json_client(base: str, headers: dict | None = None, *, error_detail: bool = False):
     # error_detail: only for our own services; other bodies must never reach logs.
     def request(method: str, path: str, payload=None):
-        data = None if payload is None else json.dumps(payload).encode()
+        # default=float: i Decimal letti da una risposta si possono rimandare (rollback).
+        data = None if payload is None else json.dumps(payload, default=float).encode()
         req = Request(base + path, data=data, method=method,
                       headers={'Content-Type': 'application/json', **(headers or {})})
         for attempt in range(3):

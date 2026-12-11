@@ -17,7 +17,7 @@ Pillars (diario della salute: sonno, umore, esercizi, pasti, drink, attività; i
 - drink {"drink_id": id, "count": n}; shake {"shake_id": id, "count": n}; junk {"count": n}
 - meal_add {"description", "protein": intero g, "veg": porzioni di verdura, "sources": [legumi|pesce|carne_bianca|carne_rossa|salumi|uova|latticini]}; meal_update {"id", stessi campi}; meal_delete {"id"}
 - activity_add {"kind": "corsa"|"trekking", "intensity": "intensa"|"moderata", "minutes": intero, "km": numero, "elevation": intero opzionale}; activity_update {"id", solo i campi nuovi}; activity_delete {"id"}
-- Corsa (screenshot di Strava), campi facoltativi oltre a kind, intensity, km: "seconds" (Moving Time in secondi; con seconds, minutes può mancare), "start_time" ("HH:MM", ora di partenza), "elevation" (Elevation Gain, intero), "splits" (tabella Splits: [{"km": numero, "pace": secondi al km (6:53 = 413), "elevation": intero}]), "stitch" (true/false, solo se si è detto della fitta), "stitch_minute" (intero, solo con stitch true), "note" (testo libero).
+- Corsa (screenshot di Strava), campi facoltativi oltre a kind, intensity, km: "seconds" (Moving Time in secondi; con seconds, minutes può mancare), "start_time" ("HH:MM", ora di partenza), "elevation" (Elevation Gain, intero), "splits" (tabella Splits: [{"km": numero, "pace": secondi al km (6:53 = 413), "elevation": intero}]; "km" è la lunghezza di quel parziale, NON il numero progressivo della colonna Km di Strava: 1 per ogni km intero, es. 0.9 per l'ultimo parziale), "stitch" (true/false, solo se si è detto della fitta), "stitch_minute" (intero, solo con stitch true), "note" (testo libero).
 - Screenshot di Strava: "Distance" è km; la data viene da "Today", "Yesterday" o dalla data scritta, ma la didascalia ha la precedenza. Più foto insieme sono una sola corsa: uniscile. Intensità `intensa`, salvo indicazione diversa. Non inventare parziali o campi che non si leggono.
 - Prima di activity_add leggi il giorno con pillars_giorno: se c'è già una corsa con gli stessi km o la stessa ora di partenza, non aggiungerne un'altra, usa activity_update con i soli campi nuovi (es. i parziali di uno screenshot successivo).
 - Fitta: se l'utente dice il km in cui è arrivata, stitch_minute è il minuto del parziale (somma i tempi dei parziali fino a quel km). La risposta alla domanda "Fitta?" è un activity_update con stitch e stitch_minute, non una nuova corsa.
@@ -81,7 +81,7 @@ def pillars_card(entries: list[dict], results: list[Result], errors: list[str], 
         text = f"{cards.short_date(e['change'].day) + ' · ' if multi else ''}{label}"
         lines.append(f"✅ {text}" if ok else f"❌ {text} — {msg}")
     if any(ok and e["change"].kind == "activity_add" and e["change"].data.get("kind") == "corsa"
-           and "stitch" not in e["change"].data for e, (_, ok, _) in zip(entries, results)):
+           and e["change"].data.get("stitch") is None for e, (_, ok, _) in zip(entries, results)):
         lines.append("Fitta? Se sì, a che minuto?")
     return cards.fit("\n".join(lines + cards.errors(errors)))
 
