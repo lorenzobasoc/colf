@@ -5,10 +5,12 @@ a cloud LLM. I write to it in
 plain language, with text or photos, and it writes into my own services: expenses
 and the health diary.
 
-It talks over HTTP to two separate modules:
+Each area it handles is a module behind one common interface. Today there are two,
+both talking over HTTP to a separate service:
 
-- [money-ledger](https://github.com/lorenzobasoc/money-ledger) for **expenses**;
-- **health-pillars** (Pillars) for my **health diary**: sleep, mood, exercise, meals and activities.
+- **expenses**, through [money-ledger](https://github.com/lorenzobasoc/money-ledger);
+- **health diary** (sleep, mood, exercise, meals and activities), through
+  health-pillars (Pillars).
 
 ## What it does
 
@@ -18,12 +20,12 @@ It talks over HTTP to two separate modules:
 - **Health diary**: it logs how my days go, from sleep to meals and exercise.
 - **Rollback**: anything it saves can be undone with one tap.
 
-Each capability lives in its own service: Colf is only the agent that connects them.
+Colf is only the agent that connects the modules: each one owns its data and logic.
 
 ## How it works
 
 - `python -m colf.chat` runs the Telegram bot. Each message goes to Claude, which
-  calls tools to read and write the two services.
+  calls the tools of the modules to read and write.
 - Claude runs through the local `claude` CLI on the subscription login. The bot
   refuses to run if an API key or a similar variable is set in its environment.
 - The model and its effort are set in `config/chat.toml`.
@@ -32,6 +34,17 @@ Each capability lives in its own service: Colf is only the agent that connects t
 - If the expense service is down at start, the bot still starts. Expense requests
   report an error until the service is back.
 
+## Modules
+
+A module implements `Module` (`src/colf/chat/modules/base.py`). It provides:
+
+- its read tools and its instructions for the model;
+- how to validate and write what the model proposes;
+- the summary card sent after a write, and how to roll it back.
+
+A module can call an external service or live entirely inside this project. To add
+one, implement the interface and add it to the list in `src/colf/chat/__main__.py`.
+
 ## Layout
 
 ```
@@ -39,6 +52,7 @@ config/chat.toml        provider settings for the chat agent
 deploy/                 systemd unit and environment example for the chat bot
 docs/chat-setup.md      how to install and run the chat bot
 src/colf/chat/          chat bot, agent, providers, Pillars and expense clients
+src/colf/chat/modules/  the module interface and one file per module
 src/colf/http.py        small JSON client with bounded retries
 src/tests/              pytest suite (no network)
 ```
