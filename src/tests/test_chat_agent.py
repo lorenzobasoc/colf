@@ -17,8 +17,8 @@ class FakeProvider:
     def __init__(self, name="fake", session="s1", delay=0, error=None):
         self.name, self.session, self.delay, self.error, self.calls = name, session, delay, error, []
 
-    async def run(self, message, system_prompt, tools, session, image=None):
-        self.calls.append({"message": message, "system": system_prompt, "session": session})
+    async def run(self, message, system_prompt, tools, session, images=None):
+        self.calls.append({"message": message, "system": system_prompt, "session": session, "images": images})
         if self.delay:
             await asyncio.sleep(self.delay)
         if self.error:
@@ -40,6 +40,13 @@ async def test_session_saved_and_resumed(tmp_path):
     assert [c["session"] for c in p.calls] == [None, "s1"]
     system = p.calls[0]["system"]
     assert "2026-12-09" in system and "fuso UTC" in system and "Food label" in system
+
+
+async def test_images_reach_the_provider(tmp_path):
+    d, p = deps(tmp_path), FakeProvider()
+    await Agent(p, d, 5).run("cena", images=[b"a", b"b"])
+    await Agent(p, d, 5).run("solo testo")
+    assert [c["images"] for c in p.calls] == [[b"a", b"b"], None]
 
 
 async def test_categories_down_turn_goes_on_without_expenses(tmp_path):

@@ -10,7 +10,7 @@ from colf.chat import chat_log
 from colf.chat import cards
 from colf.chat.agent import AgentError, Turn
 from colf.chat.modules.base import Proposal
-from colf.chat.bot import ChatBot, build_application
+from colf.chat.bot import BUSY, TAKEN_PHOTO, ChatBot, build_application
 from colf.chat.pillars import PillarsChange
 from colf.chat.state import ChatState
 
@@ -69,11 +69,11 @@ class FakeModule:
 
 class FakeAgent:
     def __init__(self, *results):
-        self.results, self.calls, self.gate = list(results), [], None
+        self.results, self.calls, self.images, self.gate = list(results), [], [], None
 
-    async def run(self, message, image=None):
+    async def run(self, message, images=None):
         self.calls.append(message)
-        self.image = image
+        self.images.append(images)
         if self.gate:
             await self.gate.wait()
         r = self.results.pop(0)
@@ -110,8 +110,33 @@ class Query:
 
 
 def msg(text, chat=CHAT):
-    return SimpleNamespace(effective_chat=SimpleNamespace(id=chat), message=SimpleNamespace(text=text),
+    return SimpleNamespace(effective_chat=SimpleNamespace(id=chat),
+                           message=SimpleNamespace(text=text, photo=(), caption=None, media_group_id=None),
                            callback_query=None)
+
+
+class File:
+    def __init__(self, data):
+        self.data = data
+
+    async def download_as_bytearray(self):
+        return bytearray(self.data)
+
+
+class Photo:
+    def __init__(self, data, fetched):
+        self.data, self.fetched = data, fetched
+
+    async def get_file(self):
+        self.fetched.append(self.data)
+        return File(self.data)
+
+
+def photo_msg(data, group=None, caption=None, fetched=None):
+    update = msg(None)
+    update.message.photo = [Photo(data, [] if fetched is None else fetched)]
+    update.message.media_group_id, update.message.caption = group, caption
+    return update
 
 
 def cb(data, message_id, chat=CHAT):
@@ -119,7 +144,7 @@ def cb(data, message_id, chat=CHAT):
 
 
 class Env:
-    def __init__(self, tmp_path, *results, commit_error=None, remove_error=None, undo_seconds=60):
+    def __init__(self, tmp_path, *results, commit_error=None, remove_error=None, undo_seconds=60, album_wait=0):
         self.agent = FakeAgent(*results)
         self.written, self.rolled_back = [], []
         self.state = ChatState(tmp_path / "state.json")
@@ -128,7 +153,8 @@ class Env:
         self.ctx = SimpleNamespace(bot=self.tg, chat_data={})
         self.write_error, self.rollback_error = commit_error, remove_error
         modules = [FakeModule("exp", self, "💸 Spese"), FakeModule("pil", self, "📋 Pillars · oggi")]
-        self.bot = ChatBot(self.agent, modules, self.state, CHAT, self.log, now=lambda: NOW, undo_seconds=undo_seconds)
+        self.bot = ChatBot(self.agent, modules, self.state, CHAT, self.log, now=lambda: NOW, undo_seconds=undo_seconds,
+                           album_wait=album_wait)
 
     @property
     def committed(self):
@@ -304,20 +330,47 @@ async def test_acknowledges_before_working(tmp_path):
 
 async def test_photo_is_downloaded_and_sent_to_agent(tmp_path):
     e = Env(tmp_path, turn("", pil=[ENTRY]))
-
-    class File:
-        async def download_as_bytearray(self):
-            return bytearray(b"jpeg")
-
-    class Photo:
-        async def get_file(self):
-            return File()
-
-    update = msg(None)
-    update.message.photo, update.message.caption = [Photo()], "pranzo"
-    await e.bot.on_message(update, e.ctx)
-    assert e.agent.calls == ["[foto] pranzo"] and e.agent.image == b"jpeg"
+    await e.bot.on_message(photo_msg(b"jpeg", caption="pranzo"), e.ctx)
+    assert e.agent.calls == ["[foto] pranzo"] and e.agent.images == [[b"jpeg"]]
     assert e.tg.sent[0]["text"] == "📷 Foto ricevuta, la guardo…" and len(e.tg.sent) == 2 and e.cards()
+
+
+async def test_album_is_one_turn_with_both_images(tmp_path):
+    e = Env(tmp_path, turn("ok"))
+    await asyncio.gather(e.bot.on_message(photo_msg(b"1", "g1"), e.ctx),
+                         e.bot.on_message(photo_msg(b"2", "g1", caption="cena"), e.ctx))
+    assert e.agent.calls == ["[foto] cena"] and e.agent.images == [[b"1", b"2"]]
+    assert [m["text"] for m in e.tg.sent].count(TAKEN_PHOTO) == 1 and BUSY not in [m["text"] for m in e.tg.sent]
+
+
+async def test_two_albums_do_not_mix(tmp_path):
+    e = Env(tmp_path, turn(), turn())
+    await asyncio.gather(e.bot.on_message(photo_msg(b"A1", "ga", "A"), e.ctx),
+                         e.bot.on_message(photo_msg(b"B1", "gb", "B"), e.ctx),
+                         e.bot.on_message(photo_msg(b"A2", "ga"), e.ctx),
+                         e.bot.on_message(photo_msg(b"B2", "gb"), e.ctx))
+    assert sorted(e.agent.calls) == ["[foto] A", "[foto] B"]
+    assert sorted(map(tuple, e.agent.images)) == [(b"A1", b"A2"), (b"B1", b"B2")]
+
+
+async def test_album_busy_only_once_and_collected_before_check(tmp_path):
+    e = Env(tmp_path, turn("primo"))
+    e.agent.gate = asyncio.Event()
+    first = asyncio.create_task(e.bot.on_message(msg("uno"), e.ctx))
+    await asyncio.sleep(0.01)
+    await asyncio.gather(e.bot.on_message(photo_msg(b"1", "g1"), e.ctx),
+                         e.bot.on_message(photo_msg(b"2", "g1"), e.ctx))
+    assert [m["text"] for m in e.tg.sent].count(BUSY) == 1 and e.agent.calls == ["uno"]
+    e.agent.gate.set()
+    await first
+
+
+async def test_album_keeps_at_most_four_photos(tmp_path):
+    e = Env(tmp_path, turn("ok"))
+    fetched = []
+    await asyncio.gather(*(e.bot.on_message(photo_msg(bytes([i]), "g1", fetched=fetched), e.ctx) for i in range(1, 7)))
+    assert e.agent.images == [[bytes([i]) for i in range(1, 5)]] and fetched == [bytes([i]) for i in range(1, 5)]
+    assert any("massimo 4" in m["text"] and "altre 2" in m["text"] for m in e.tg.sent)
 
 
 async def test_rollback_after_restart_says_so_in_the_message(tmp_path):

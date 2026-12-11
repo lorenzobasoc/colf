@@ -1,3 +1,4 @@
+import base64
 import json
 from types import SimpleNamespace
 
@@ -113,6 +114,16 @@ async def test_result_error_and_sdk_error_become_provider_error():
         raise sdk.CLINotFoundError("manca")
     with pytest.raises(ProviderError):
         await ClaudeSdkProvider(SETTINGS, query_fn=broken, runner=runner).run("ciao", "sys", [SPEC], None)
+
+
+async def test_each_photo_is_an_image_block_before_the_text():
+    q = FakeQuery()
+    await ClaudeSdkProvider(SETTINGS, query_fn=q, runner=runner).run("cena", "s", [SPEC], None, images=[b"a", b"b"])
+    [turn] = [m async for m in q.prompt]
+    content = turn["message"]["content"]
+    assert [c["type"] for c in content] == ["image", "image", "text"]
+    assert [c["source"]["data"] for c in content[:2]] == [base64.b64encode(b"a").decode(), base64.b64encode(b"b").decode()]
+    assert content[2]["text"] == "cena"
 
 
 async def test_file_mentions_and_slash_commands_neutralised():

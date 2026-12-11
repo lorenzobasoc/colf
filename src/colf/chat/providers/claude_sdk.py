@@ -44,10 +44,11 @@ def _neutral(message: str) -> str:
     return "\u200b" + message if message.lstrip().startswith("/") else message
 
 
-async def _with_image(text: str, image: bytes):
-    source = {"type": "base64", "media_type": "image/jpeg", "data": base64.b64encode(image).decode()}
+async def _with_images(text: str, images: list[bytes]):
+    content = [{"type": "image", "source": {"type": "base64", "media_type": "image/jpeg",
+                                            "data": base64.b64encode(image).decode()}} for image in images]
     yield {"type": "user", "parent_tool_use_id": None, "message": {"role": "user", "content": [
-        {"type": "image", "source": source}, {"type": "text", "text": text}]}}
+        *content, {"type": "text", "text": text}]}}
 
 
 def _result_error(subtype: str | None) -> ProviderError:
@@ -64,7 +65,7 @@ class ClaudeSdkProvider:
         self.cli_path = cli_path or os.environ.get("CLAUDE_BIN", "claude")
 
     async def run(self, message: str, system_prompt: str, tools: list[ToolSpec], session: str | None,
-                  image: bytes | None = None) -> AgentResult:
+                  images: list[bytes] | None = None) -> AgentResult:
         try:
             await asyncio.to_thread(ensure_subscription, self.cli_path, self.runner)
         except ValueError as e:
@@ -92,8 +93,8 @@ class ClaudeSdkProvider:
         texts, result = [], None
         try:
             prompt = _neutral(message)
-            if image:
-                prompt = _with_image(prompt, image)
+            if images:
+                prompt = _with_images(prompt, images)
             async for msg in self.query_fn(prompt=prompt, options=options):
                 if isinstance(msg, sdk.AssistantMessage):
                     texts = [b.text for b in msg.content if isinstance(b, sdk.TextBlock)] or texts

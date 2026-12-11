@@ -28,7 +28,7 @@ class AgentProvider(Protocol):
     name: str
 
     async def run(self, message: str, system_prompt: str, tools: list[ToolSpec], session: str | None,
-                  image: bytes | None = None) -> AgentResult: ...  # image: JPEG
+                  images: list[bytes] | None = None) -> AgentResult: ...  # images: JPEG, uno per foto
 
 
 class RouterProvider(Protocol):

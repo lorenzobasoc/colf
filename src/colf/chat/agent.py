@@ -45,7 +45,7 @@ class Agent:
                 log.warning("contesto del modulo %s non disponibile", m.key, exc_info=True)
         return "".join(p + "\n" for p in parts if p)
 
-    async def run(self, message: str, image: bytes | None = None) -> Turn:
+    async def run(self, message: str, images: list[bytes] | None = None) -> Turn:
         state, name = self.deps.state, self.provider.name
         proposals = Proposals()
         tools = build_tools(self.deps, proposals)
@@ -54,7 +54,7 @@ class Agent:
         try:
             async with asyncio.timeout(self.timeout_s):
                 system = self.system_prompt() + await self._context()
-                result = await self.provider.run(message, system, tools, state.session_for(key), image=image)
+                result = await self.provider.run(message, system, tools, state.session_for(key), images=images)
         except TimeoutError:
             raise AgentError(f"Nessuna risposta in tempo ({self.timeout_s:g} s): riprova tra poco.") from None
         except ProviderError as e:

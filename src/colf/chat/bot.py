@@ -26,15 +26,19 @@ GONE = "⚠️ ROLLBACK NON FATTO: tempo scaduto o bot riavviato. La modifica è
 UNDONE = "↩️ ROLLBACK FATTO: modifica annullata."
 RUNNING = "⏳ Rollback in corso…"
 UNDO_SECONDS = 120
+ALBUM_WAIT = 1.5  # ponytail: finestra fissa; foto dell'album più distanti di così diventano due turni
+MAX_PHOTOS = 4  # per album; le altre si ignorano
 
 
 class ChatBot:
     def __init__(self, agent, modules: list[Module], state: ChatState, chat_id: int, log_path: Path,
-                 now: Callable[[], datetime] = lambda: datetime.now(timezone.utc), undo_seconds: float = UNDO_SECONDS):
-        self.agent, self.undo_seconds = agent, undo_seconds
+                 now: Callable[[], datetime] = lambda: datetime.now(timezone.utc), undo_seconds: float = UNDO_SECONDS,
+                 album_wait: float = ALBUM_WAIT):
+        self.agent, self.undo_seconds, self.album_wait = agent, undo_seconds, album_wait
         self.modules = {m.key: m for m in modules}
         self.state, self.chat_id, self.log_path, self.now = state, chat_id, log_path, now
         self.lock = asyncio.Lock()  # una richiesta all'agente alla volta
+        self.albums: dict[str, list] = {}  # media_group_id -> messaggi dell'album in raccolta
         self.undo: dict[str, dict] = {}  # token -> scrittura annullabile; si perde al riavvio
         self.running: set[str] = set()  # token dei rollback in corso
         self.timers: set[asyncio.Task] = set()  # riferimenti, altrimenti il GC può fermare i task
@@ -73,22 +77,39 @@ class ChatBot:
     async def on_message(self, update, context) -> None:
         if not self._mine(update):
             return
-        photos = getattr(update.message, "photo", None)
-        caption = (update.message.caption or "") if photos else ""
-        text = f"[foto] {caption}".strip() if photos else update.message.text
+        msg = update.message
+        group = msg.media_group_id if msg.photo else None
+        if group in self.albums:  # un'altra foto dell'album in raccolta: la prende il primo update
+            self.albums[group].append(msg)
+            return
+        batch = [msg]
+        if group:
+            self.albums[group] = batch
+            await asyncio.sleep(self.album_wait)  # la raccolta finisce prima del controllo BUSY
+            del self.albums[group]
+        await self._turn(context, batch)
+
+    async def _turn(self, context, batch: list) -> None:
+        """Un turno per un messaggio o per un album raccolto: le foto arrivano all'agente, i byte restano solo qui."""
+        photos = [m.photo[-1] for m in batch if m.photo]  # l'ultima è la più grande
+        caption = next((m.caption for m in batch if m.caption), "")
+        text = f"[foto] {caption}".strip() if photos else batch[0].text
         if self.lock.locked():
             await self._send(context, BUSY)
             return
         async with self.lock:
             self.state.touch(self.now())
             await self._send(context, TAKEN_PHOTO if photos else TAKEN)
+            extra = len(photos) - MAX_PHOTOS
+            if extra > 0:
+                await self._send(context, f"⚠️ Ne accetto al massimo {MAX_PHOTOS} per album: ignorate le altre {extra}.")
             typing = asyncio.create_task(self._typing(context))
             try:
-                image = None
-                if photos:  # l'ultima è la più grande (Telegram la comprime a JPEG, max 1280 px)
-                    file = await photos[-1].get_file()
-                    image = bytes(await file.download_as_bytearray())
-                turn = await self.agent.run(text, image)
+                images = []
+                for photo in photos[:MAX_PHOTOS]:  # Telegram le comprime a JPEG, max 1280 px
+                    file = await photo.get_file()
+                    images.append(bytes(await file.download_as_bytearray()))
+                turn = await self.agent.run(text, images or None)
             except Exception as e:
                 if not isinstance(e, AgentError):
                     log.exception("errore imprevisto dell'agente")
