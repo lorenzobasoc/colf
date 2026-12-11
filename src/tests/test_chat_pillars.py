@@ -238,3 +238,65 @@ def test_apply_failed_write_has_no_inverse():
     fake.fail_on = "/sleep"
     apply(entries, c, T)
     assert "undo" not in entries[0]
+
+
+SPLITS = [{"km": 1, "pace": 413, "elevation": 1}, {"km": 1, "pace": 347, "elevation": -1},
+          {"km": 1, "pace": 321, "elevation": 0}, {"km": 1, "pace": 301, "elevation": -1},
+          {"km": 0.93, "pace": 305, "elevation": 0}]
+RUN = {"id": 7, "kind": "corsa", "intensity": "intensa", "minutes": 28, "km": 4.93, "elevation": 22, "seconds": 1666,
+       "start_time": "17:43", "splits": SPLITS, "stitch": None, "stitch_minute": None, "note": None}
+RUN_LINE = "Corsa 4,93 km · 27:46 · 5:38/km · 22 m"
+RUN_SPLITS = "\n  Parziali: 6:53 5:47 5:21 5:01 5:05"
+
+
+def test_run_label_shows_time_pace_elevation_stitch_and_splits():
+    _, c = make(day=day_json(activities=[]))
+    entries, errors = validate([PillarsChange("activity_add", D, {
+        "kind": "corsa", "intensity": "intensa", "seconds": 1666, "km": 4.93, "elevation": 22,
+        "start_time": "17:43", "splits": SPLITS, "stitch": True, "stitch_minute": 21})], c, T)
+    assert not errors
+    assert entries[0]["label"] == f"🏃 {RUN_LINE} · fitta al 21'{RUN_SPLITS}"
+
+
+def test_partial_activity_update_keeps_other_fields_and_rolls_back_them():
+    fake, c = make(day=day_json(activities=[RUN]))
+    entries, errors = validate([PillarsChange("activity_update", D, {"id": 7, "stitch": True, "stitch_minute": 21})],
+                               c, T)
+    assert not errors
+    assert entries[0]["label"] == f"🏃 Attività modificata: {RUN_LINE} · fitta al 21'{RUN_SPLITS}"
+    fake.calls.clear()
+    apply(entries, c, T)
+    assert fake.calls[-1][2] == {"stitch": True, "stitch_minute": 21, "today": T.isoformat()}
+    undo = entries[0]["undo"]
+    assert undo["change"].data["stitch"] is None and undo["change"].data["stitch_minute"] is None
+    assert undo["change"].data["splits"] == SPLITS and undo["change"].data["seconds"] == 1666
+    apply([undo], c, T)
+    assert fake.calls[-1][2]["stitch"] is None and fake.calls[-1][2]["splits"] == SPLITS
+
+
+def test_deleted_run_rolls_back_with_time_and_splits():
+    fake, c = make(day=day_json(activities=[RUN]))
+    entries, _ = validate([PillarsChange("activity_delete", D, {"id": 7})], c, T)
+    assert entries[0]["label"] == f"🗑️ Attività eliminata: {RUN_LINE}{RUN_SPLITS}"
+    apply(entries, c, T)
+    undo = entries[0]["undo"]["change"]
+    assert undo.kind == "activity_add" and undo.data["seconds"] == 1666 and undo.data["splits"] == SPLITS
+
+
+def test_run_question_about_stitch_only_when_not_said_and_written():
+    from colf.chat.modules.pillars import pillars_card
+    run = {"kind": "corsa", "intensity": "intensa", "seconds": 1666, "km": 4.93}
+    entry = {"change": PillarsChange("activity_add", D, run), "label": "x", "before": None}
+    assert "Fitta? Se sì, a che minuto?" in pillars_card([entry], [("x", True, "ok")], [], "mer 9 dic")
+    assert "Fitta?" not in pillars_card([entry], [("x", False, "errore")], [], "mer 9 dic")
+    said = {"change": PillarsChange("activity_add", D, {**run, "stitch": False}), "label": "x", "before": None}
+    assert "Fitta?" not in pillars_card([said], [("x", True, "ok")], [], "mer 9 dic")
+    trek = {"change": PillarsChange("activity_add", D, {"kind": "trekking", "minutes": 60, "km": 4}), "label": "x",
+            "before": None}
+    assert "Fitta?" not in pillars_card([trek], [("x", True, "ok")], [], "mer 9 dic")
+
+
+def test_run_with_zero_km_is_written_without_pace():
+    _, c = make(day=day_json(activities=[]))
+    entries, errors = validate([PillarsChange("activity_add", D, {"kind": "corsa", "seconds": 600, "km": 0})], c, T)
+    assert not errors and entries[0]["label"] == "🏃 Corsa 0 km · 10:00"

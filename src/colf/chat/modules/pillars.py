@@ -16,7 +16,11 @@ Pillars (diario della salute: sonno, umore, esercizi, pasti, drink, attività; i
 - mood {"word_id": id, "selected": bool}; exercise {"exercise_id": id, "done": bool}
 - drink {"drink_id": id, "count": n}; shake {"shake_id": id, "count": n}; junk {"count": n}
 - meal_add {"description", "protein": intero g, "veg": porzioni di verdura, "sources": [legumi|pesce|carne_bianca|carne_rossa|salumi|uova|latticini]}; meal_update {"id", stessi campi}; meal_delete {"id"}
-- activity_add {"kind": "corsa"|"trekking", "intensity": "intensa"|"moderata", "minutes": intero, "km": numero, "elevation": intero opzionale}; activity_update {"id", stessi campi}; activity_delete {"id"}
+- activity_add {"kind": "corsa"|"trekking", "intensity": "intensa"|"moderata", "minutes": intero, "km": numero, "elevation": intero opzionale}; activity_update {"id", solo i campi nuovi}; activity_delete {"id"}
+- Corsa (screenshot di Strava), campi facoltativi oltre a kind, intensity, km: "seconds" (Moving Time in secondi; con seconds, minutes può mancare), "start_time" ("HH:MM", ora di partenza), "elevation" (Elevation Gain, intero), "splits" (tabella Splits: [{"km": numero, "pace": secondi al km (6:53 = 413), "elevation": intero}]), "stitch" (true/false, solo se si è detto della fitta), "stitch_minute" (intero, solo con stitch true), "note" (testo libero).
+- Screenshot di Strava: "Distance" è km; la data viene da "Today", "Yesterday" o dalla data scritta, ma la didascalia ha la precedenza. Più foto insieme sono una sola corsa: uniscile. Intensità `intensa`, salvo indicazione diversa. Non inventare parziali o campi che non si leggono.
+- Prima di activity_add leggi il giorno con pillars_giorno: se c'è già una corsa con gli stessi km o la stessa ora di partenza, non aggiungerne un'altra, usa activity_update con i soli campi nuovi (es. i parziali di uno screenshot successivo).
+- Fitta: se l'utente dice il km in cui è arrivata, stitch_minute è il minuto del parziale (somma i tempi dei parziali fino a quel km). La risposta alla domanda "Fitta?" è un activity_update con stitch e stitch_minute, non una nuova corsa.
 - Gli ID di parole, esercizi, drink e beveroni e i dati di oggi sono in fondo a queste istruzioni ("Pillars adesso"): non rileggerli. Per altri giorni usa `pillars_giorno`. Mai inventare ID.
 - Correzioni: scrivi il valore giusto (per pasti e attività usa meal_update o activity_update, non aggiungerne di nuovi).
 - Conteggi (drink, beveroni, schifezze): Pillars salva il totale del giorno. Leggi il valore attuale, capisci se l'utente aggiunge ("altre 2 birre") o imposta ("in tutto 3"), e scrivi sempre il valore finale.
@@ -76,6 +80,9 @@ def pillars_card(entries: list[dict], results: list[Result], errors: list[str], 
     for e, (label, ok, msg) in zip(entries, results):
         text = f"{cards.short_date(e['change'].day) + ' · ' if multi else ''}{label}"
         lines.append(f"✅ {text}" if ok else f"❌ {text} — {msg}")
+    if any(ok and e["change"].kind == "activity_add" and e["change"].data.get("kind") == "corsa"
+           and "stitch" not in e["change"].data for e, (_, ok, _) in zip(entries, results)):
+        lines.append("Fitta? Se sì, a che minuto?")
     return cards.fit("\n".join(lines + cards.errors(errors)))
 
 

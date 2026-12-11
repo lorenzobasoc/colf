@@ -23,7 +23,7 @@ TABLE = {
     "activity_delete": ("DELETE", "/activities", True),
 }
 COUNTED = {"shake": "shakes", "drink": "drinks"}  # kind -> chiave del giorno e delle impostazioni
-INTS = ("protein", "count", "minutes", "elevation")  # StrictInt in Pillars: 30.0 darebbe 422
+INTS = ("protein", "count", "minutes", "elevation", "seconds", "stitch_minute")  # StrictInt in Pillars: 30.0 darebbe 422
 
 
 class PillarsClient:
@@ -67,6 +67,33 @@ def _name(items: list[dict], item_id) -> dict | None:
 def _count(day: dict, kind: str, item_id) -> int:
     item = _name(day[COUNTED[kind]], item_id)
     return item["count"] if item else 0
+
+
+def _clock(seconds: float) -> str:
+    h, rest = divmod(round(seconds), 3600)
+    m, s = divmod(rest, 60)
+    return f"{h}:{m:02d}:{s:02d}" if h else f"{m}:{s:02d}"
+
+
+def _activity_text(a: dict) -> str:
+    """Corsa: `Corsa 4,93 km · 27:46 · 5:38/km · 22 m · fitta al 21'` più i parziali; altro: come prima."""
+    if a["kind"] != "corsa":
+        return f"{a['kind']} {a['minutes']} min, {a['km']} km"
+    parts = [f"Corsa {a['km']:g} km".replace(".", ","),
+             _clock(a["seconds"]) if a.get("seconds") else f"{a['minutes']} min"]
+    if a.get("km") and (a.get("seconds") or a.get("minutes")):
+        total = a.get("seconds") or a["minutes"] * 60
+        parts.append(f"{_clock(total / a['km'])}/km")
+    if a.get("elevation") is not None:
+        parts.append(f"{a['elevation']} m")
+    if a.get("stitch") is True:
+        parts.append(f"fitta al {a['stitch_minute']}'" if a.get("stitch_minute") else "fitta")
+    elif a.get("stitch") is False:
+        parts.append("senza fitta")
+    text = " · ".join(parts)
+    if a.get("splits"):
+        text += "\n  Parziali: " + " ".join(_clock(s["pace"]) for s in a["splits"])
+    return text
 
 
 def _check_ids(c: PillarsChange, settings: dict, day: dict) -> tuple[str | None, Any, str]:
@@ -114,13 +141,16 @@ def _check_ids(c: PillarsChange, settings: dict, day: dict) -> tuple[str | None,
         return (None, m, f"🗑️ Pasto eliminato: {m['description']}") if m else ("pasto non presente in quel giorno", None, "")
     # activity_*
     if k == "activity_add":
-        return None, None, f"🏃 Attività: {d['kind']} {d['minutes']} min, {d['km']} km"
+        return None, None, f"🏃 {_activity_text(d)}"
     a = _name(day["activities"], d["id"])
     if not a:
         return "attività non presente in quel giorno", None, ""
     if k == "activity_delete":
-        return None, a, f"🗑️ Attività eliminata: {a['kind']} {a['minutes']} min"
-    return None, a, f"🏃 Attività modificata: {d['kind']} {d['minutes']} min, {d['km']} km"
+        return None, a, f"🗑️ Attività eliminata: {_activity_text(a)}"
+    merged = {**a, **d}  # un aggiornamento parziale: il resto è com'era
+    if "minutes" in d and "seconds" not in d:
+        merged["seconds"] = None  # Pillars azzera i secondi se i minuti non tornano
+    return None, a, f"🏃 Attività modificata: {_activity_text(merged)}"
 
 
 def validate(changes: list[PillarsChange], client: PillarsClient, today: date) -> tuple[list[dict], list[str]]:
@@ -145,7 +175,7 @@ def validate(changes: list[PillarsChange], client: PillarsClient, today: date) -
             if c.day not in days:
                 days[c.day] = client.day(c.day, today)
             error, before, label = _check_ids(c, settings, days[c.day])
-        except (KeyError, TypeError) as exc:
+        except (KeyError, TypeError, ValueError) as exc:
             errors.append(f"{name}: dati mancanti o non validi ({exc})")
             continue
         except RuntimeError as exc:
@@ -159,7 +189,8 @@ def validate(changes: list[PillarsChange], client: PillarsClient, today: date) -
 
 
 MEAL = ("description", "protein", "veg", "sources")
-ACTIVITY = ("kind", "intensity", "minutes", "km", "elevation")
+ACTIVITY = ("kind", "intensity", "minutes", "km", "elevation", "seconds", "start_time", "splits", "stitch",
+            "stitch_minute", "note")
 
 
 def _inverse(entry: dict, after: dict) -> dict:
@@ -183,7 +214,7 @@ def _inverse(entry: dict, after: dict) -> dict:
         k, data = k.replace("_add", "_delete"), {"id": max(i["id"] for i in items)}  # l'ultimo creato
     else:  # modifica o eliminazione di un pasto o di un'attività: si ripristina com'era
         fields = MEAL if k.startswith("meal") else ACTIVITY
-        data = {f: before[f] for f in fields}
+        data = {f: before.get(f) for f in fields}
         if k.endswith("_delete"):
             k = k.replace("_delete", "_add")  # torna con un id nuovo
         else:
