@@ -6,6 +6,8 @@ import pytest
 
 from colf.chat.pillars import PillarsClient
 from colf.chat.state import ChatState
+from colf.chat.modules.expenses import ExpensesModule
+from colf.chat.modules.pillars import PillarsModule
 from colf.chat.tools import AgentDeps, Proposals, build_tools
 
 from test_chat_pillars import SETTINGS, day_json
@@ -92,10 +94,17 @@ class Expenses:
         return items, errors
 
 
-def make(tmp_path, fail=False):
+def make_deps(tmp_path, req=None, expenses=None):
+    state = ChatState(tmp_path / "s.json")
+    today = lambda: state.today(NOW)
+    modules = [ExpensesModule(expenses or Expenses(), today, "Alex"),
+               PillarsModule(PillarsClient(req or Pillars()), today)]
+    return AgentDeps(modules, state, lambda: NOW)
+
+
+def make(tmp_path, fail=False, expenses=None):
     req = Pillars(fail)
-    deps = AgentDeps(expenses=Expenses(fail), pillars=PillarsClient(req),
-                     state=ChatState(tmp_path / "s.json"), now=lambda: NOW)
+    deps = make_deps(tmp_path, req, expenses or Expenses(fail))
     proposals = Proposals()
     tools = {t.name: t for t in build_tools(deps, proposals)}
     return tools, proposals, req, deps
@@ -112,25 +121,37 @@ def test_tool_names_and_schemas(tmp_path):
     assert all(t.input_schema["type"] == "object" for t in tools.values())
 
 
-async def test_proponi_spese_fills_proposals(tmp_path):
+async def test_registra_fills_proposals(tmp_path):
     tools, proposals, *_ = make(tmp_path)
     out = await tools["registra"].handler({"spese": [SPESA, {**SPESA, "data": "2026-12-11"}, {"descrizione": "x"}]})
-    assert len(proposals.expenses) == 1 and proposals.expenses[0]["shared_eur"] == "5.00"
-    assert len(proposals.expense_errors) == 2 and len(out["errori"]) == 2
-    assert "shared_eur" not in json.dumps(out)
-    assert out["spese"][0]["quota_condivisa_eur"] == "5.00"
+    exp = proposals.by_module["exp"]
+    assert len(exp.items) == 1 and exp.items[0]["shared_eur"] == "5.00"
+    assert len(exp.errors) == 2 and len(out["errori"]) == 2 and out["spese"] == 1
+    assert "pil" not in proposals.by_module
 
 
-async def test_both_proposals_in_one_turn(tmp_path):
+async def test_both_modules_in_one_call(tmp_path):
     tools, proposals, *_ = make(tmp_path)
-    await tools["registra"].handler({"spese": [SPESA]})
-    out = await tools["registra"].handler({"modifiche": [
+    out = await tools["registra"].handler({"spese": [SPESA], "modifiche": [
         {"tipo": "drink", "data": "2026-12-09", "dati": {"drink_id": 2, "count": 3}},
         {"tipo": "sleep", "data": "2026-12-11", "dati": {"value": "poco"}},
         {"tipo": "boh", "data": "2026-12-09", "dati": {}}]})
-    assert proposals.expenses and len(proposals.pillars) == 1
-    assert proposals.pillars[0]["change"].data == {"drink_id": 2, "count": 3}
-    assert len(proposals.pillars_errors) == 2 and out["modifiche"] == ["🍺 Birra 330 ml: da 1 a 3"]
+    pil = proposals.by_module["pil"]
+    assert proposals.by_module["exp"].items and len(pil.items) == 1
+    assert pil.items[0]["change"].data == {"drink_id": 2, "count": 3}
+    assert len(pil.errors) == 2 and out["modifiche"] == 1 and len(out["errori"]) == 2
+
+
+async def test_registra_nothing_to_write(tmp_path):
+    tools, proposals, *_ = make(tmp_path)
+    out = await tools["registra"].handler({})
+    assert out["errori"] == ["niente da registrare"] and proposals.by_module == {}
+
+
+async def test_registra_strips_invisible_space(tmp_path):
+    tools, proposals, *_ = make(tmp_path)
+    await tools["registra"].handler({"spese": [{**SPESA, "descrizione": "cena @\u200bmario"}]})
+    assert proposals.by_module["exp"].items[0]["description"] == "cena @mario"
 
 
 async def test_tools_use_state_today_not_utc(tmp_path):
@@ -181,10 +202,8 @@ async def test_pillar_detail_compact(tmp_path):
 
 
 async def test_expense_service_down_still_saves_pillars(tmp_path):
-    tools, proposals, _, deps = make(tmp_path)
-    deps.expenses = Expenses(prepare_fail=True)
+    tools, proposals, *_ = make(tmp_path, expenses=Expenses(prepare_fail=True))
     out = await tools["registra"].handler({"spese": [SPESA], "modifiche": [
         {"tipo": "drink", "data": "2026-12-09", "dati": {"drink_id": 2, "count": 3}}]})
-    assert proposals.expenses is None and len(proposals.pillars) == 1
+    assert proposals.by_module["exp"].items is None and len(proposals.by_module["pil"].items) == 1
     assert any("servizio spese non disponibile" in e for e in out["errori"]) and "errore" not in out
-    assert out["modifiche"] == ["🍺 Birra 330 ml: da 1 a 3"]

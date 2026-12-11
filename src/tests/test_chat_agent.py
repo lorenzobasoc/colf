@@ -5,12 +5,9 @@ from pathlib import Path
 import pytest
 
 from colf.chat.agent import Agent, AgentError
-from colf.chat.pillars import PillarsClient
 from colf.chat.providers.base import AgentResult, ProviderError
-from colf.chat.state import ChatState
-from colf.chat.tools import AgentDeps
 
-from test_chat_tools import SPESA, Expenses, Pillars
+from test_chat_tools import SPESA, Expenses, make_deps
 
 pytestmark = pytest.mark.anyio
 NOW = datetime(2026, 12, 9, 20, 0, tzinfo=timezone.utc)
@@ -31,15 +28,14 @@ class FakeProvider:
         return AgentResult(text="fatto", session=self.session)
 
 
-def deps(tmp_path):
-    return AgentDeps(expenses=Expenses(), pillars=PillarsClient(Pillars()),
-                     state=ChatState(tmp_path / "s.json"), now=lambda: NOW)
+def deps(tmp_path, expenses=None):
+    return make_deps(tmp_path, expenses=expenses)
 
 
 async def test_session_saved_and_resumed(tmp_path):
     d, p = deps(tmp_path), FakeProvider()
     turn = await Agent(p, d, 5).run("cena 400 euro")
-    assert turn.text == "fatto" and len(turn.expenses) == 1 and turn.pillars is None
+    assert turn.text == "fatto" and len(turn.proposals["exp"].items) == 1 and "pil" not in turn.proposals
     await Agent(p, d, 5).run("altro")
     assert [c["session"] for c in p.calls] == [None, "s1"]
     system = p.calls[0]["system"]
@@ -47,8 +43,7 @@ async def test_session_saved_and_resumed(tmp_path):
 
 
 async def test_categories_down_turn_goes_on_without_expenses(tmp_path):
-    d = deps(tmp_path)
-    d.expenses = Expenses(fail=True)
+    d = deps(tmp_path, Expenses(fail=True))
     p = FakeProvider()
     turn = await Agent(p, d, 5).run("cena")
     assert turn.text == "fatto" and "Spese non disponibili" in p.calls[0]["system"]
@@ -87,6 +82,6 @@ def test_agent_module_imports_no_provider_sdk():
 
 async def test_session_with_other_tools_not_resumed(tmp_path):
     d, p = deps(tmp_path), FakeProvider()
-    d.state.set_session("fake:proponi_pillars,proponi_spese", "vecchia")
+    d.state.set_session("fake:old_tool", "vecchia")
     await Agent(p, d, 5).run("x")
     assert p.calls[0]["session"] is None

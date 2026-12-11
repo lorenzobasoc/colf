@@ -7,7 +7,9 @@ from types import SimpleNamespace
 import pytest
 
 from colf.chat import chat_log
+from colf.chat import cards
 from colf.chat.agent import AgentError, Turn
+from colf.chat.modules.base import Proposal
 from colf.chat.bot import ChatBot, build_application
 from colf.chat.pillars import PillarsChange
 from colf.chat.state import ChatState
@@ -15,14 +17,54 @@ from colf.chat.state import ChatState
 pytestmark = pytest.mark.anyio
 CHAT = 42
 NOW = datetime(2026, 12, 9, 5, 0, tzinfo=timezone.utc)
-ITEM = {"date": "2026-12-09", "description": "cena @​mario", "category": "Food label", "personal_eur": "5.50",
+ITEM = {"date": "2026-12-09", "description": "cena @mario", "category": "Food label", "personal_eur": "5.50",
         "shared_eur": "0.00", "shared": False, "amount": "200", "currency": "USD"}
 ENTRY = {"change": PillarsChange("drink", date(2026, 12, 9), {"drink_id": 1, "count": 2}),
          "label": "🍺 Birra 330 ml: da 0 a 2", "before": 0}
 
 
 def turn(text="ok", exp=None, exp_err=(), pil=None, pil_err=(), tools=()):
-    return Turn(text, exp, list(exp_err), pil, list(pil_err), list(tools))
+    proposals = {k: Proposal(items, list(errors)) for k, items, errors in (("exp", exp, exp_err), ("pil", pil, pil_err))
+                 if items is not None or errors}
+    return Turn(text, proposals, list(tools))
+
+
+class FakeModule:
+    """Un modulo qualunque: la chat non sa cosa c'è dietro."""
+    write_field, write_schema, prompt = "x", {}, ""
+
+    def __init__(self, key, env, title):
+        self.key, self.env, self.title = key, env, title
+
+    def tools(self):
+        return []
+
+    def context(self):
+        return ""
+
+    def write(self, items):
+        if self.env.write_error:
+            raise self.env.write_error
+        self.env.written.append((self.key, items))
+        return [("ok", True, "ok") for _ in items]
+
+    def card(self, items, results, errors):
+        return cards.fit(f"{self.title}\n" + "\n".join(f"✅ {r[0]}" for r in results))
+
+    def undo_items(self, items):
+        return items
+
+    def rollback(self, undo):
+        if self.env.rollback_error:
+            raise self.env.rollback_error
+        self.env.rolled_back.append((self.key, undo))
+        return []
+
+    def hint(self, error):
+        return "Controlla prima di riprovare."
+
+    def retryable(self, error):
+        return isinstance(error, TimeoutError)
 
 
 class FakeAgent:
@@ -79,31 +121,30 @@ def cb(data, message_id, chat=CHAT):
 class Env:
     def __init__(self, tmp_path, *results, commit_error=None, remove_error=None, undo_seconds=60):
         self.agent = FakeAgent(*results)
-        self.committed, self.removed, self.applied = [], [], []
+        self.written, self.rolled_back = [], []
         self.state = ChatState(tmp_path / "state.json")
         self.log = tmp_path / "log.jsonl"
         self.tg = FakeBot()
         self.ctx = SimpleNamespace(bot=self.tg, chat_data={})
-        self.commit_error, self.remove_error = commit_error, remove_error
+        self.write_error, self.rollback_error = commit_error, remove_error
+        modules = [FakeModule("exp", self, "💸 Spese"), FakeModule("pil", self, "📋 Pillars · oggi")]
+        self.bot = ChatBot(self.agent, modules, self.state, CHAT, self.log, now=lambda: NOW, undo_seconds=undo_seconds)
 
-        def commit(items):
-            if self.commit_error:
-                raise self.commit_error
-            self.committed.append(items)
+    @property
+    def committed(self):
+        return [i for k, i in self.written if k == "exp"]
 
-        def remove(items):
-            if self.remove_error:
-                raise self.remove_error
-            self.removed.append(items)
+    @property
+    def removed(self):
+        return [i for k, i in self.rolled_back if k == "exp"]
 
-        def apply(entries):
-            self.applied.append(entries)
-            for e in entries:
-                e["undo"] = {**ENTRY, "label": "inversa di " + e["label"]}
-            return [(e["label"], True, "ok") for e in entries]
+    @property
+    def remove_error(self):
+        return self.rollback_error
 
-        self.bot = ChatBot(self.agent, commit, remove, apply, self.state, CHAT, "Alex", self.log, now=lambda: NOW,
-                           undo_seconds=undo_seconds)
+    @remove_error.setter
+    def remove_error(self, v):
+        self.rollback_error = v
 
     def cards(self):
         return [m for m in self.tg.sent if m["markup"] is not None]
@@ -138,11 +179,9 @@ async def test_busy_while_agent_running(tmp_path):
 async def test_writes_immediately_and_offers_rollback(tmp_path):
     e = Env(tmp_path, turn("ecco", exp=[ITEM], pil=[ENTRY]))
     await e.bot.on_message(msg("cena 200 euro, 2 birre"), e.ctx)
-    assert len(e.committed) == 1 and len(e.applied) == 1
-    assert e.committed[0][0]["description"] == "cena @mario"
+    assert [k for k, _ in e.written] == ["exp", "pil"]
     exp, pil = e.cards()
-    assert exp["text"].startswith("💸 Spese") and "✅ Scritte sul foglio." in exp["text"]
-    assert pil["text"].startswith("📋 Pillars · oggi") and "✅ 🍺" in pil["text"]
+    assert exp["text"].startswith("💸 Spese") and pil["text"].startswith("📋 Pillars · oggi")
     assert [b.text for b in exp["markup"].inline_keyboard[0]] == ["↩️ Rollback"]
 
 
@@ -157,11 +196,11 @@ async def test_rollback_expenses_once(tmp_path):
     assert await e.tap(card) == ["Non si può più annullare."] and len(e.removed) == 1
 
 
-async def test_rollback_pillars_applies_inverse(tmp_path):
+async def test_rollback_calls_the_module_that_wrote(tmp_path):
     e = Env(tmp_path, turn(pil=[ENTRY]))
     await e.bot.on_message(msg("2 birre"), e.ctx)
     await e.tap(e.cards()[0])
-    assert e.applied[1][0]["label"].startswith("inversa di") and "ROLLBACK FATTO" in e.tg.edits[-1]["text"]
+    assert e.rolled_back == [("pil", [ENTRY])] and "ROLLBACK FATTO" in e.tg.edits[-1]["text"]
 
 
 async def test_rollback_button_expires(tmp_path):
@@ -182,7 +221,7 @@ async def test_errors_only_are_reported(tmp_path):
 async def test_failed_write_has_no_rollback(tmp_path):
     e = Env(tmp_path, turn(exp=[ITEM]), commit_error=RuntimeError("read timeout"))
     await e.bot.on_message(msg("cena"), e.ctx)
-    assert "Controlla il foglio prima di riprovare" in e.tg.sent[-1]["text"] and e.cards() == []
+    assert "Controlla prima di riprovare" in e.tg.sent[-1]["text"] and e.cards() == []
 
 
 async def test_rollback_blocked_by_sync_can_be_retried(tmp_path):
@@ -239,14 +278,14 @@ def test_log_prune_drops_old_lines(tmp_path):
 
 
 def test_build_application_concurrent():
-    app = build_application("123:abc", ChatBot(FakeAgent(), None, None, None, None, CHAT, "Alex", None))
+    app = build_application("123:abc", ChatBot(FakeAgent(), [], None, CHAT, None))
     assert app.concurrent_updates > 1 and app.handlers
 
 
 def test_edited_messages_not_handled():
     from telegram import Chat, Message, Update
     from telegram.ext import MessageHandler
-    app = build_application("123:abc", ChatBot(FakeAgent(), None, None, None, None, CHAT, "Alex", None))
+    app = build_application("123:abc", ChatBot(FakeAgent(), [], None, CHAT, None))
     handler = next(h for h in app.handlers[0] if isinstance(h, MessageHandler))
     m = Message(1, datetime(2026, 12, 9, tzinfo=timezone.utc), Chat(CHAT, "private"), text="ciao")
     assert handler.check_update(Update(1, message=m))

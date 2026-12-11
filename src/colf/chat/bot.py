@@ -3,7 +3,6 @@
 Neutro rispetto al fornitore: nessun import di SDK LLM qui."""
 import asyncio
 import contextlib
-import dataclasses
 import logging
 import secrets
 from datetime import datetime, timezone
@@ -15,6 +14,7 @@ from telegram.ext import Application, CallbackQueryHandler, CommandHandler, Mess
 
 from colf.chat import cards, chat_log
 from colf.chat.agent import AgentError
+from colf.chat.modules.base import Module
 from colf.chat.state import ChatState
 
 log = logging.getLogger(__name__)
@@ -28,27 +28,12 @@ RUNNING = "⏳ Rollback in corso…"
 UNDO_SECONDS = 120
 
 
-def _clean(o):
-    """Toglie lo spazio invisibile che l'adattatore di Claude mette dopo "@" (non deve finire sul foglio)."""
-    if isinstance(o, str):
-        return o.replace("​", "")
-    if isinstance(o, dict):
-        return {k: _clean(v) for k, v in o.items()}
-    if isinstance(o, list):
-        return [_clean(x) for x in o]
-    return o
-
-
 class ChatBot:
-    def __init__(self, agent, commit_expenses: Callable[[list[dict]], None],
-                 remove_expenses: Callable[[list[dict]], None],
-                 apply_pillars: Callable[[list[dict]], list[tuple[str, bool, str]]], state: ChatState, chat_id: int,
-                 shared_with: str, log_path: Path, now: Callable[[], datetime] = lambda: datetime.now(timezone.utc),
-                 undo_seconds: float = UNDO_SECONDS):
-        self.agent, self.commit_expenses, self.remove_expenses = agent, commit_expenses, remove_expenses
-        self.apply_pillars, self.undo_seconds = apply_pillars, undo_seconds
+    def __init__(self, agent, modules: list[Module], state: ChatState, chat_id: int, log_path: Path,
+                 now: Callable[[], datetime] = lambda: datetime.now(timezone.utc), undo_seconds: float = UNDO_SECONDS):
+        self.agent, self.undo_seconds = agent, undo_seconds
+        self.modules = {m.key: m for m in modules}
         self.state, self.chat_id, self.log_path, self.now = state, chat_id, log_path, now
-        self.shared_with = shared_with  # nome di chi divide le spese (dal servizio spese)
         self.lock = asyncio.Lock()  # una richiesta all'agente alla volta
         self.undo: dict[str, dict] = {}  # token -> scrittura annullabile; si perde al riavvio
         self.running: set[str] = set()  # token dei rollback in corso
@@ -113,41 +98,30 @@ class ChatBot:
                 return
             finally:
                 typing.cancel()
-            kinds = [k for k, v in (("exp", turn.expenses), ("pil", turn.pillars)) if v is not None]
+            kinds = [k for k, p in turn.proposals.items() if p.items is not None]
             self._log(text, turn.tools, kinds, None)
             for i in range(0, len(turn.text), cards.LIMIT):
                 await self._send(context, turn.text[i:i + cards.LIMIT])
             meta = {"text": text, "tools": turn.tools}
-            await self._write(context, "exp", turn.expenses, turn.expense_errors, meta)
-            await self._write(context, "pil", turn.pillars, turn.pillars_errors, meta)
+            for key, module in self.modules.items():
+                if key in turn.proposals:
+                    await self._write(context, module, turn.proposals[key], meta)
 
-    async def _write(self, context, kind: str, items: list[dict] | None, errors: list[str], meta: dict) -> None:
+    async def _write(self, context, module: Module, proposal, meta: dict) -> None:
         """Scrive subito e manda il riepilogo, con il rollback se qualcosa è stato scritto."""
-        errors = _clean(errors)
+        kind, items, errors = module.key, proposal.items, proposal.errors
         if items is None:
             if errors:
                 await self._send(context, "⚠️ " + "\n".join(errors))
             return
-        if kind == "exp":
-            items = _clean(items)
-        else:
-            items = [{**e, "change": dataclasses.replace(e["change"], data=_clean(e["change"].data)),
-                      "label": _clean(e["label"])} for e in items]
         try:
-            if kind == "exp":
-                await asyncio.to_thread(self.commit_expenses, items)
-                card = cards.fit(cards.expense_card(items, errors, self.shared_with), "\n\n✅ Scritte sul foglio.")
-                undo = items
-            else:
-                results = await asyncio.to_thread(self.apply_pillars, items)
-                today = self.state.today(self.now())
-                days = ", ".join(cards.day_label(d, today) for d in sorted({e["change"].day for e in items}))
-                card = cards.pillars_card(items, results, errors, days)
-                undo = [e["undo"] for e in reversed(items) if "undo" in e]
+            results = await asyncio.to_thread(module.write, items)
+            card = module.card(items, results, errors)
+            undo = module.undo_items(items)
         except Exception as e:
             log.warning("scrittura %s non riuscita: %s", kind, e)
             self._log(meta["text"], meta["tools"], [kind], "error")
-            await self._send(context, f"⚠️ Scrittura non riuscita: {e}\n{self._hint(kind, items, e)}")
+            await self._send(context, f"⚠️ Scrittura non riuscita: {e}\n{module.hint(e)}")
             return
         self._log(meta["text"], meta["tools"], [kind], "written")
         if not undo:
@@ -157,14 +131,6 @@ class ChatBot:
         sent = await self._send(context, card, cards.undo_keyboard(kind, token))
         self._offer_undo(context, token, {"kind": kind, "items": undo, "message_id": sent.message_id,
                                           "card": card, **meta})
-
-    @staticmethod
-    def _hint(kind: str, items: list[dict], error: Exception) -> str:
-        # Solo il lock del sync garantisce che non sia cambiato nulla: altrimenti (es. timeout di rete dopo
-        # che il servizio spese ha applicato la modifica, o più anni di cui uno già fatto) riprovare alla cieca è rischioso.
-        if isinstance(error, TimeoutError) and kind == "exp":
-            return "Riprova tra poco."
-        return "Controlla il foglio prima di riprovare." if kind == "exp" else "Controlla l'app prima di riprovare."
 
     def _offer_undo(self, context, token: str, entry: dict) -> None:
         self.undo[token] = entry
@@ -201,23 +167,19 @@ class ChatBot:
             self.running.discard(token)
 
     async def _rollback(self, context, token: str, p: dict) -> None:
-        kind = p["kind"]
+        kind, module = p["kind"], self.modules[p["kind"]]
         try:
-            if kind == "exp":
-                await asyncio.to_thread(self.remove_expenses, p["items"])
-                failed = []
-            else:
-                results = await asyncio.to_thread(self.apply_pillars, p["items"])
-                failed = [f"• {label} — {msg}" for label, ok, msg in results if not ok]
+            results = await asyncio.to_thread(module.rollback, p["items"])
         except Exception as e:
             log.warning("rollback %s non riuscito: %s", kind, e)
             self._log(p["text"], p["tools"], [kind], "error")
-            if isinstance(e, TimeoutError) and kind == "exp":  # lock del sync: non è cambiato nulla
+            if module.retryable(e):  # non è cambiato nulla: il bottone resta
                 self._offer_undo(context, token, p)
-            failure = f"⚠️ ROLLBACK NON FATTO: {e}\n{self._hint(kind, p['items'], e)}"
+            failure = f"⚠️ ROLLBACK NON FATTO: {e}\n{module.hint(e)}"
             retry = cards.undo_keyboard(kind, token) if token in self.undo else None
             await self._edit(context, p["message_id"], cards.fit(f"{failure}\n\n{p['card']}"), retry)
             return
+        failed = [f"• {label} — {msg}" for label, ok, msg in results if not ok]
         outcome = "⚠️ ROLLBACK FATTO SOLO IN PARTE:\n" + "\n".join(failed) if failed else UNDONE
         await self._edit(context, p["message_id"], cards.fit(f"{outcome}\n\n{p['card']}"))
         self._log(p["text"], p["tools"], [kind], "undone")

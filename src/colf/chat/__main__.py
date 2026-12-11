@@ -28,7 +28,9 @@ def main() -> None:
     from colf.chat.agent import Agent
     from colf.chat.bot import ChatBot, build_application
     from colf.chat.expenses import ExpensesClient
-    from colf.chat.pillars import PillarsClient, apply
+    from colf.chat.modules.expenses import ExpensesModule
+    from colf.chat.modules.pillars import PillarsModule
+    from colf.chat.pillars import PillarsClient
     from colf.chat.state import ChatState
     from colf.chat.tools import AgentDeps
 
@@ -44,16 +46,17 @@ def main() -> None:
     for p in (state_path, log_path):
         p.parent.mkdir(parents=True, exist_ok=True)
     state = ChatState(state_path, env.get("CHAT_DEFAULT_TZ", "UTC"))
-    pillars = PillarsClient.from_env(env["PILLARS_URL"], env["PILLARS_TOKEN"])
+
+    def today():
+        return state.today(now())
+
+    # Un modulo per ambito: per aggiungerne uno basta implementare `Module` e metterlo qui.
+    modules = [ExpensesModule(expenses, today, shared_with),
+               PillarsModule(PillarsClient.from_env(env["PILLARS_URL"], env["PILLARS_TOKEN"]), today)]
     cfg = config.load()  # CHAT_CONFIG_PATH; CLAUDE_BIN lo legge il fornitore
-    agent = Agent(config.build_agent_provider(cfg), AgentDeps(expenses, pillars, state, now),
-                  float(cfg.agent.get("timeout_s", 120)))
+    agent = Agent(config.build_agent_provider(cfg), AgentDeps(modules, state, now), float(cfg.agent.get("timeout_s", 120)))
     chat_log.prune(log_path, now())
-    bot = ChatBot(agent,
-                  expenses.commit,
-                  expenses.remove,
-                  lambda entries: apply(entries, pillars, state.today(now())),
-                  state, int(env["TELEGRAM_CHAT_ID"]), shared_with, log_path, now)
+    bot = ChatBot(agent, modules, state, int(env["TELEGRAM_CHAT_ID"]), log_path, now)
     build_application(env["TELEGRAM_BOT_TOKEN"], bot).run_polling()
 
 

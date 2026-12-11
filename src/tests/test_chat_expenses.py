@@ -2,7 +2,7 @@ from datetime import date
 
 import pytest
 
-from colf.chat.cards import expense_card
+from colf.chat.modules.expenses import expense_card
 from colf.chat import expenses
 from colf.chat.expenses import ExpensesClient
 
