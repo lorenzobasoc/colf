@@ -5,12 +5,13 @@ a cloud LLM. I write to it in
 plain language, with text or photos, and it writes into my own services: expenses
 and the health diary.
 
-Each area it handles is a module behind one common interface. Today there are two,
-both talking over HTTP to a separate service:
+Each area it handles is a module behind one common interface, and each of my
+services is a module. Today there are three:
 
 - **expenses**, through [money-ledger](https://github.com/lorenzobasoc/money-ledger);
 - **health diary** (sleep, mood, exercise, meals and activities), through
-  health-pillars (Pillars).
+  [health-pillars](https://github.com/lorenzobasoc/health-pillars) (Pillars);
+- **Notion**.
 
 ## What it does
 
