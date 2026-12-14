@@ -314,6 +314,16 @@ async def test_diary_records_reads_sdk_session_and_failed_writes(tmp_path):
         assert "sdk-1" in db.execute("SELECT sdk_ids FROM sessions").fetchone()[0]
 
 
+async def test_what_was_searched_in_memory_is_not_kept(tmp_path):
+    result = turn()
+    result.reads = [("memoria_cerca", {"testo": "pesce", "dove": "ricordi"}), ("spese_mese", {"mese": 12})]
+    e = Env(tmp_path, result)
+    await e.bot.on_message(msg("cerca"), e.ctx)
+    with e.memory.tx() as db:
+        texts = [r["text"] for r in db.execute("SELECT text FROM entries WHERE type = 'read' ORDER BY id")]
+    assert texts == ['memoria_cerca {"dove": "ricordi"}', 'spese_mese {"mese": 12}']
+
+
 async def test_broken_memory_does_not_stop_the_chat(tmp_path, caplog):
     e = Env(tmp_path, turn(text="eccomi"))
     e.memory.close()

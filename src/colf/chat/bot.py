@@ -165,6 +165,8 @@ class ChatBot:
             if turn.session:
                 self._memo("add_sdk_session", turn.session)
             for name, args in turn.reads:
+                if name.startswith("memoria_"):  # il testo cercato ripeterebbe ciò che si vuole dimenticare
+                    args = {k: v for k, v in args.items() if k != "testo"}
                 self._memo("lookup", name, args)
             if turn.text:
                 self._memo("message", "assistant", turn.text)

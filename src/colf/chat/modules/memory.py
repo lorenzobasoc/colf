@@ -17,6 +17,7 @@ Memoria:
 - Se la memoria non ha la risposta, dillo. Non inventare.
 """
 KINDS = ["decisione", "preferenza", "fatto"]
+PAGE = 10  # risultati di una ricerca
 TELEGRAM_NOTE = "\nI messaggi restano nella chat di Telegram, e un accenno che non trovo può restare nel diario."
 
 
@@ -51,16 +52,18 @@ class MemoryModule:
             return self.memory.read(a["percorso"], a.get("da") or 0)
 
         def cerca(a):
-            return {"risultati": self.memory.search(a["testo"], since=a.get("dal"), until=a.get("al"),
-                                                    where=a.get("dove"))}
+            found = self.memory.search(a["testo"], since=a.get("dal"), until=a.get("al"), where=a.get("dove"),
+                                       limit=PAGE + 1, offset=a.get("da") or 0)
+            return {"risultati": found[:PAGE], "altri": len(found) > PAGE}
 
         return [
             Tool("memoria_elenca", "Contenuto di una cartella della memoria, con titoli brevi.",
                  obj({"percorso": {"type": "string", "description": f"parte da {ROOT}"}}, required=[]), elenca),
             Tool("memoria_leggi", "Un ricordo, una scheda o un tratto di messaggi. `da` continua una lettura lunga.",
                  obj({"percorso": {"type": "string"}, "da": {"type": "integer"}}, required=["percorso"]), leggi),
-            Tool("memoria_cerca", "Cerca per parole in ricordi, schede e messaggi passati.",
-                 obj({"testo": {"type": "string"}, "dal": DATE, "al": DATE,
+            Tool("memoria_cerca", "Cerca per parole in ricordi, schede e messaggi passati. Se `altri` è vero, "
+                 "ripeti con `da` aumentato di 10.",
+                 obj({"testo": {"type": "string"}, "dal": DATE, "al": DATE, "da": {"type": "integer"},
                       "dove": {"type": "string", "enum": ["ricordi", "sessioni", "messaggi"]}}, required=["testo"]),
                  cerca),
         ]
@@ -88,7 +91,10 @@ class MemoryModule:
             titles = []
             for path in paths:
                 title = _short(self.memory.read(path)["testo"].split("\n")[0])
-                if self.memory.resolve(path)[0] == "session":
+                kind = self.memory.resolve(path)[0]
+                if kind == "card":
+                    raise ValueError("il riassunto di un mese si riscrive da solo: passa i ricordi o i messaggi")
+                if kind == "session":
                     if not raw.get("conversazione_intera"):
                         raise ValueError(f"{path} è un'intera conversazione: passa i ricordi o i messaggi, oppure "
                                          "conversazione_intera se l'utente vuole dimenticarla tutta")
@@ -115,7 +121,9 @@ class MemoryModule:
                     item["id"] = self.memory.remember(item["kind"], item["text"], item["reason"],
                                                       entries=[self.memory.turn], replaces=item["replaces"])
                 else:
-                    item["batch"] = self.memory.hide(item["paths"], since_entry=self.memory.turn)
+                    item["batch"] = self.memory.hide(item["paths"],
+                                                     since_entry=self.memory.request_start("memoria_cerca"))
+                    self.reset()  # la sessione del modello ha ancora il testo: si riparte subito puliti
                 results.append((label, True, "ok"))
             except ValueError as e:
                 results.append((label, False, str(e)))
