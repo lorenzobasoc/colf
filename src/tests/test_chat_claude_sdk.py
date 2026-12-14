@@ -199,3 +199,14 @@ def test_delete_session_never_raises(monkeypatch):
         raise FileNotFoundError("non c'è")
     monkeypatch.setattr(sdk, "delete_session", missing)
     ClaudeSdkProvider(SETTINGS, runner=runner).delete_session("x")
+
+
+async def test_a_new_session_that_fails_is_deleted_a_resumed_one_is_kept(deleted):
+    broken = FakeQuery([], raise_after=asyncio.CancelledError())
+    provider = ClaudeSdkProvider(SETTINGS, query_fn=broken, runner=runner)
+    with pytest.raises(asyncio.CancelledError):
+        await provider.run("x", "s", [SPEC], None)
+    assert [s for s, _ in deleted] == [broken.options.session_id]
+    with pytest.raises(asyncio.CancelledError):
+        await provider.run("x", "s", [SPEC], "vecchia")
+    assert len(deleted) == 1 and broken.options.session_id is None

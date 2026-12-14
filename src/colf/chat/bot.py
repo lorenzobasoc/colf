@@ -98,7 +98,6 @@ class ChatBot:
             await self._send(context, BUSY)
             return
         async with self.lock:
-            self.state.touch(self.now())
             await self._send(context, TAKEN_PHOTO if photos else TAKEN)
             extra = len(photos) - MAX_PHOTOS
             if extra > 0:

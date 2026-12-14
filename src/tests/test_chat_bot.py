@@ -39,8 +39,13 @@ class FakeModule:
     def tools(self):
         return []
 
-    def context(self):
+    def context(self, message):
         return ""
+
+    diary = True
+
+    def expired(self, undo):
+        self.env.expired.append((self.key, undo))
 
     def write(self, items):
         if self.env.write_error:

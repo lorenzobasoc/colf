@@ -89,6 +89,7 @@ def pillars_card(entries: list[dict], results: list[Result], errors: list[str], 
 class PillarsModule:
     key = "pil"
     prompt = PROMPT
+    diary = True
     write_field = "modifiche"
     write_schema = obj({"tipo": {"type": "string", "enum": sorted(TABLE)}, "data": DATE,
                         "dati": {"type": "object", "description": "corpo dell'endpoint di Pillars per quel tipo"}})
@@ -127,7 +128,7 @@ class PillarsModule:
                  obj({}), impostazioni),
         ]
 
-    def context(self) -> str:
+    def context(self, message: str) -> str:
         """ID e giorno di oggi: per registrare non serve leggere nulla."""
         today = self.today()
         items = _items(self.client.settings(today))
@@ -161,6 +162,9 @@ class PillarsModule:
 
     def rollback(self, undo: list[dict]) -> list[Result]:
         return apply(undo, self.client, self.today())
+
+    def expired(self, undo: list) -> None:
+        pass
 
     def hint(self, error: Exception) -> str:
         return "Controlla l'app prima di riprovare."

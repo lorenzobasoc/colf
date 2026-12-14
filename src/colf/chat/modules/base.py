@@ -33,10 +33,11 @@ class Module(Protocol):
     prompt: str  # istruzioni per il modello su questo ambito
     write_field: str  # nome del campo di `registra` che contiene le voci di questo modulo
     write_schema: dict  # JSON Schema di una voce
+    diary: bool  # False: le sue scritture non vanno nel diario della memoria
 
     def tools(self) -> list[Tool]: ...
 
-    def context(self) -> str:
+    def context(self, message: str) -> str:
         """Dati da mettere nel prompt a ogni turno (stringa vuota se non servono)."""
 
     def prepare(self, raw: list[dict]) -> tuple[list, list[str]]:
@@ -51,6 +52,9 @@ class Module(Protocol):
         """Cosa serve per annullare la scrittura appena fatta (lista vuota: non annullabile)."""
 
     def rollback(self, undo: list) -> list[Result]: ...
+
+    def expired(self, undo: list) -> None:
+        """Il rollback non è più possibile."""
 
     def hint(self, error: Exception) -> str:
         """Cosa dire all'utente dopo un errore di scrittura o rollback."""

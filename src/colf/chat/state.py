@@ -1,16 +1,15 @@
 import json
 import logging
 import os
-from datetime import date, datetime, timedelta
+from datetime import date, datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-IDLE_LIMIT = timedelta(minutes=30)
 log = logging.getLogger(__name__)
 
 
 class ChatState:
-    """Stato persistente della chat: fuso, sessione LLM e ultima attività. Il tempo arriva sempre da fuori."""
+    """Stato persistente della chat: fuso e sessione LLM. Quando una conversazione è finita lo decide la memoria."""
 
     def __init__(self, path: Path, default_tz: str = "UTC"):
         self._path = Path(path)
@@ -64,6 +63,9 @@ class ChatState:
             return session["id"]
         return None
 
+    def has_session(self) -> bool:
+        return isinstance(self._load().get("session"), dict)
+
     def set_session(self, provider: str, session: str) -> None:
         data = self._load()
         data["session"] = {"provider": provider, "id": session}
@@ -73,18 +75,3 @@ class ChatState:
         data = self._load()
         data.pop("session", None)
         self._save(data)
-
-    def touch(self, now: datetime) -> bool:
-        """Registra un'attività. Se sono passati più di 30 minuti dalla precedente, azzera la sessione."""
-        data = self._load()
-        idle = False
-        try:
-            last = datetime.fromisoformat(data["last_activity"])
-            idle = now - last > IDLE_LIMIT
-        except (KeyError, ValueError, TypeError):
-            pass  # assente o malformata: trattata come assente
-        if idle:
-            data.pop("session", None)
-        data["last_activity"] = now.isoformat()
-        self._save(data)
-        return idle

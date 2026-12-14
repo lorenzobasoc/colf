@@ -32,6 +32,7 @@ def expense_card(items: list[dict], errors: list[str], shared_with: str) -> str:
 class ExpensesModule:
     key = "exp"
     prompt = PROMPT
+    diary = True
     write_field = "spese"
     write_schema = obj({
         "descrizione": {"type": "string"}, "importo": {"type": "string", "description": "es. 120.50"},
@@ -54,7 +55,7 @@ class ExpensesModule:
                      obj({"anno": {"type": "integer"}, "mese": {"type": "integer", "minimum": 1, "maximum": 12}}),
                      spese_mese)]
 
-    def context(self) -> str:
+    def context(self, message: str) -> str:
         """Categorie e regole dal servizio spese. Se non risponde il turno va avanti, senza spese."""
         try:
             data = self.client.categories()
@@ -94,6 +95,9 @@ class ExpensesModule:
     def rollback(self, undo: list[dict]) -> list[Result]:
         self.client.remove(undo)
         return []
+
+    def expired(self, undo: list) -> None:
+        pass
 
     def hint(self, error: Exception) -> str:
         # Solo il foglio occupato garantisce che non sia cambiato nulla: altrimenti (es. timeout di rete dopo

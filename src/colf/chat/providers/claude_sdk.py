@@ -88,6 +88,8 @@ class ClaudeSdkProvider:
             return {"continue_": False, "stopReason": "fatto"} if done else {}
 
         final = [f"mcp__{SERVER}__{t.name}" for t in tools if t.final]
+        # Id di una sessione nuova deciso qui: se il turno fallisce nessuno lo saprebbe, e il suo file resterebbe.
+        new_id = session_id or (str(uuid4()) if session is None else None)
         options = sdk.ClaudeAgentOptions(
             hooks={"PostToolUse": [sdk.HookMatcher(matcher=name, hooks=[stop_when_done]) for name in final]},
             effort=self.settings.get("effort"),
@@ -96,8 +98,8 @@ class ClaudeSdkProvider:
             allowed_tools=[f"mcp__{SERVER}__{t.name}" for t in tools],
             strict_mcp_config=True, permission_mode="dontAsk", setting_sources=[],
             system_prompt=system_prompt, model=self.settings.get("model"), max_turns=self.settings.get("max_turns"),
-            resume=session, session_id=session_id, cwd=str(cwd), cli_path=self.cli_path)
-        texts, result = [], None
+            resume=session, session_id=new_id, cwd=str(cwd), cli_path=self.cli_path)
+        texts, result, failed = [], None, True
         try:
             prompt = _neutral(message)
             if images:
@@ -107,10 +109,14 @@ class ClaudeSdkProvider:
                     texts = [b.text for b in msg.content if isinstance(b, sdk.TextBlock)] or texts
                 elif isinstance(msg, sdk.ResultMessage):
                     result = msg
+            failed = result is None or result.is_error
         except sdk.ResultError as e:  # l'SDK rilancia dopo il ResultMessage d'errore
             raise _result_error(e.subtype) from e
         except Exception as e:  # ClaudeSDKError e anche Exception nude (es. timeout di initialize); non CancelledError
             raise ProviderError("Claude Code non disponibile: controllare login, limiti e versione CLI") from e
+        finally:
+            if failed and new_id and not session_id:  # quelli ricevuti li cancella chi chiama
+                self.delete_session(new_id)
         if result is None:
             raise ProviderError("Claude non ha dato una risposta finale")
         if result.is_error:

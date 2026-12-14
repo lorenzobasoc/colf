@@ -5,6 +5,7 @@ from pathlib import Path
 import pytest
 
 from colf.chat.agent import Agent, AgentError
+from colf.chat.modules.base import Tool
 from colf.chat.providers.base import AgentResult, ProviderError
 
 from test_chat_tools import SPESA, Expenses, make_deps
@@ -92,3 +93,28 @@ async def test_session_with_other_tools_not_resumed(tmp_path):
     d.state.set_session("fake:old_tool", "vecchia")
     await Agent(p, d, 5).run("x")
     assert p.calls[0]["session"] is None
+
+
+async def test_module_context_receives_the_message_and_reads_are_recorded(tmp_path):
+    class Recorder:
+        key, write_field, write_schema, prompt, diary = "rec", "x", {}, "", True
+        seen = []
+
+        def tools(self):
+            return [Tool("leggi_cose", "d", {"type": "object"}, lambda a: {"ok": True})]
+
+        def context(self, message):
+            self.seen.append(message)
+            return "contesto del registratore"
+
+    class Reader(FakeProvider):
+        async def run(self, message, system_prompt, tools, session, images=None):
+            self.calls.append({"system": system_prompt})
+            await next(t for t in tools if t.name == "leggi_cose").handler({"anno": 2026})
+            return AgentResult(text="ok", session="s7")
+
+    d, p = deps(tmp_path), Reader()
+    d.modules.append(Recorder())
+    turn = await Agent(p, d, 5).run("cosa c'è?")
+    assert Recorder.seen == ["cosa c'è?"] and "contesto del registratore" in p.calls[0]["system"]
+    assert turn.reads == [("leggi_cose", {"anno": 2026})] and turn.session == "s7"

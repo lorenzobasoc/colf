@@ -21,7 +21,8 @@ class AgentDeps:
 @dataclass
 class Proposals:
     by_module: dict[str, Proposal] = field(default_factory=dict)  # chiave del modulo -> proposta di questo turno
-    called: list[str] = field(default_factory=list)  # nomi degli strumenti chiamati, per il registro
+    called: list[str] = field(default_factory=list)  # nomi degli strumenti chiamati
+    reads: list[tuple[str, dict]] = field(default_factory=list)  # letture dai moduli, per il diario
 
 
 def clean(o):
@@ -51,16 +52,18 @@ def build_tools(deps: AgentDeps, proposals: Proposals) -> list[ToolSpec]:
         deps.state.set_tz(a["fuso"])
         return {"fuso": a["fuso"], "oggi": deps.state.today(deps.now()).isoformat()}
 
-    def spec(name, description, schema, fn, final=False) -> ToolSpec:
+    def spec(name, description, schema, fn, final=False, read=False) -> ToolSpec:
         async def handler(args: dict) -> dict:
             proposals.called.append(name)
+            if read:
+                proposals.reads.append((name, clean(args or {})))
             try:  # le chiamate sotto sono bloccanti (HTTP, Sheets): fuori dal loop
                 return await asyncio.to_thread(fn, args or {})
             except Exception as e:  # mai sollevare verso il modello: l'errore torna come risultato
                 return {"errore": f"{name} non riuscito: {e}"}
         return ToolSpec(name, description, schema, handler, final)
 
-    reads = [spec(t.name, t.description, t.schema, t.fn) for m in deps.modules for t in m.tools()]
+    reads = [spec(t.name, t.description, t.schema, t.fn, read=True) for m in deps.modules for t in m.tools()]
     fields = {m.write_field: {"type": "array", "items": m.write_schema} for m in deps.modules}
     return [
         *reads,

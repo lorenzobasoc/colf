@@ -18,6 +18,8 @@ class Turn:
     text: str
     proposals: dict[str, Proposal] = field(default_factory=dict)  # chiave del modulo -> voci da scrivere
     tools: list[str] = field(default_factory=list)
+    reads: list[tuple[str, dict]] = field(default_factory=list)
+    session: str | None = None  # id della sessione del fornitore, per poterla cancellare
 
 
 class AgentError(Exception):
@@ -36,11 +38,11 @@ class Agent:
         return (f"{PROMPT}\nOggi è {WEEKDAYS[local.weekday()]} {local.date().isoformat()}, ore {local:%H:%M}, "
                 f"fuso {tz.key}.\n" + "".join(m.prompt for m in self.deps.modules))
 
-    async def _context(self) -> str:
+    async def _context(self, message: str) -> str:
         parts = []
         for m in self.deps.modules:
             try:
-                parts.append(await asyncio.to_thread(m.context))
+                parts.append(await asyncio.to_thread(m.context, message))
             except Exception:  # modulo giù: l'agente legge con gli strumenti e riporta l'errore
                 log.warning("contesto del modulo %s non disponibile", m.key, exc_info=True)
         return "".join(p + "\n" for p in parts if p)
@@ -53,7 +55,7 @@ class Agent:
         key = f"{name}:{','.join(sorted(t.name for t in tools))}"
         try:
             async with asyncio.timeout(self.timeout_s):
-                system = self.system_prompt() + await self._context()
+                system = self.system_prompt() + await self._context(message)
                 result = await self.provider.run(message, system, tools, state.session_for(key), images=images)
         except TimeoutError:
             raise AgentError(f"Nessuna risposta in tempo ({self.timeout_s:g} s): riprova tra poco.") from None
@@ -61,4 +63,4 @@ class Agent:
             raise AgentError(e.user_message) from e
         if result.session:
             state.set_session(key, result.session)  # sovrascrive anche la sessione di un altro fornitore
-        return Turn(result.text, proposals.by_module, proposals.called)
+        return Turn(result.text, proposals.by_module, proposals.called, proposals.reads, result.session)
