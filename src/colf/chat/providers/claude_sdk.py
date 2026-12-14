@@ -6,10 +6,12 @@ import os
 import subprocess
 import tempfile
 from pathlib import Path
+from uuid import uuid4
 
 import claude_agent_sdk as sdk
 
 from colf.chat.providers.base import AgentResult, ProviderError, ToolSpec
+from colf.chat.tools import clean
 
 SERVER = "colf"
 
@@ -51,6 +53,13 @@ async def _with_images(text: str, images: list[bytes]):
         *content, {"type": "text", "text": text}]}}
 
 
+def _cwd() -> Path:
+    """Cartella vuota e fissa: niente hook o CLAUDE.md di progetto, e le sessioni (salvate per cartella) si riprendono."""
+    cwd = Path(tempfile.gettempdir()) / "colf-chat-agent"
+    cwd.mkdir(mode=0o700, exist_ok=True)
+    return cwd
+
+
 def _result_error(subtype: str | None) -> ProviderError:
     if subtype == "error_max_turns":
         return ProviderError("Richiesta troppo lunga da elaborare: prova a dividerla")
@@ -65,16 +74,14 @@ class ClaudeSdkProvider:
         self.cli_path = cli_path or os.environ.get("CLAUDE_BIN", "claude")
 
     async def run(self, message: str, system_prompt: str, tools: list[ToolSpec], session: str | None,
-                  images: list[bytes] | None = None) -> AgentResult:
+                  images: list[bytes] | None = None, session_id: str | None = None) -> AgentResult:
         try:
             await asyncio.to_thread(ensure_subscription, self.cli_path, self.runner)
         except ValueError as e:
             raise ProviderError(str(e)) from e
         except (OSError, subprocess.SubprocessError) as e:
             raise ProviderError("Claude Code non disponibile sul server: controllare installazione e login") from e
-        # Cartella vuota e fissa: niente hook o CLAUDE.md di progetto, e le sessioni (salvate per cartella) si riprendono.
-        cwd = Path(tempfile.gettempdir()) / "colf-chat-agent"
-        cwd.mkdir(mode=0o700, exist_ok=True)
+        cwd = _cwd()
         done: list[str] = []  # strumenti finali riusciti
 
         async def stop_when_done(*_) -> dict:
@@ -89,7 +96,7 @@ class ClaudeSdkProvider:
             allowed_tools=[f"mcp__{SERVER}__{t.name}" for t in tools],
             strict_mcp_config=True, permission_mode="dontAsk", setting_sources=[],
             system_prompt=system_prompt, model=self.settings.get("model"), max_turns=self.settings.get("max_turns"),
-            resume=session, cwd=str(cwd), cli_path=self.cli_path)
+            resume=session, session_id=session_id, cwd=str(cwd), cli_path=self.cli_path)
         texts, result = [], None
         try:
             prompt = _neutral(message)
@@ -110,3 +117,28 @@ class ClaudeSdkProvider:
             raise _result_error(result.subtype)
         text = "" if done else result.result or "\n".join(texts)  # a scrittura fatta parla il riepilogo del bot
         return AgentResult(text=text, session=result.session_id)
+
+    async def ask(self, instructions: str, text: str, schema: dict) -> dict:
+        """Una richiesta a sé con risposta in JSON secondo `schema`. La sessione non resta su disco."""
+        answers: list[dict] = []
+
+        async def answer(args: dict) -> dict:
+            answers.append(clean(args))
+            return {"ok": True}
+
+        spec = ToolSpec("rispondi", "Consegna il risultato. Chiamalo una volta sola.", schema, answer, final=True)
+        session_id = str(uuid4())  # deciso qui: va cancellata anche se la richiesta viene interrotta
+        try:
+            await self.run(text, f"{instructions}\nRispondi solo chiamando lo strumento `rispondi`.", [spec], None,
+                           session_id=session_id)
+        finally:
+            self.delete_session(session_id)
+        if not answers:
+            raise ProviderError("Claude non ha restituito il risultato richiesto")
+        return answers[-1]
+
+    def delete_session(self, session_id: str) -> None:
+        try:
+            sdk.delete_session(session_id, directory=str(_cwd()))
+        except (OSError, ValueError):  # FileNotFoundError compresa: non c'è niente da cancellare
+            pass

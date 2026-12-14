@@ -1,5 +1,7 @@
+import asyncio
 import base64
 import json
+import uuid
 from types import SimpleNamespace
 
 import claude_agent_sdk as sdk
@@ -132,3 +134,68 @@ async def test_file_mentions_and_slash_commands_neutralised():
     assert "@/" not in q.prompt and "@~" not in q.prompt and q.prompt == "leggi @\u200b/etc/secret.txt e @\u200b~/x"
     await ClaudeSdkProvider(SETTINGS, query_fn=q, runner=runner).run(" /clear tutto", "s", [SPEC], None)
     assert q.prompt == "\u200b /clear tutto"
+
+
+@pytest.fixture
+def mcp_tools(monkeypatch):
+    """The tools handed to the SDK, so the fake query can call them like the model would."""
+    seen, real = [], sdk.create_sdk_mcp_server
+
+    def capture(name, tools):
+        seen[:] = tools
+        return real(name, tools=tools)
+
+    monkeypatch.setattr(sdk, "create_sdk_mcp_server", capture)
+    return seen
+
+
+@pytest.fixture
+def deleted(monkeypatch):
+    gone = []
+    monkeypatch.setattr(sdk, "delete_session", lambda session_id, directory=None: gone.append((session_id, directory)))
+    return gone
+
+
+SCHEMA = {"type": "object", "properties": {"titolo": {"type": "string"}}, "required": ["titolo"]}
+
+
+def calling(tools, args, then=None):
+    async def query(*, prompt, options):
+        query.options = options
+        if args is not None:
+            await tools[0].handler(args)
+        if then:
+            raise then
+        yield sdk.ResultMessage(subtype="success", duration_ms=1, duration_api_ms=1, is_error=False, num_turns=1,
+                                session_id=options.session_id, result="")
+    return query
+
+
+async def test_ask_returns_the_structured_answer_and_deletes_the_session(mcp_tools, deleted):
+    q = calling(mcp_tools, {"titolo": "a @\u200bb", "lista": ["@\u200bc"]})
+    out = await ClaudeSdkProvider(SETTINGS, query_fn=q, runner=runner).ask("istruzioni", "testo", SCHEMA)
+    assert out == {"titolo": "a @b", "lista": ["@c"]}
+    assert q.options.allowed_tools == ["mcp__colf__rispondi"] and mcp_tools[0].input_schema == SCHEMA
+    assert q.options.system_prompt.startswith("istruzioni") and q.options.resume is None
+    assert str(uuid.UUID(q.options.session_id)) == q.options.session_id
+    assert deleted == [(q.options.session_id, q.options.cwd)]
+
+
+async def test_ask_deletes_the_session_even_when_interrupted(mcp_tools, deleted):
+    q = calling(mcp_tools, None, then=asyncio.CancelledError())
+    with pytest.raises(asyncio.CancelledError):
+        await ClaudeSdkProvider(SETTINGS, query_fn=q, runner=runner).ask("i", "t", SCHEMA)
+    assert [s for s, _ in deleted] == [q.options.session_id]
+
+
+async def test_ask_without_an_answer_is_an_error(mcp_tools, deleted):
+    with pytest.raises(ProviderError):
+        await ClaudeSdkProvider(SETTINGS, query_fn=calling(mcp_tools, None), runner=runner).ask("i", "t", SCHEMA)
+    assert deleted
+
+
+def test_delete_session_never_raises(monkeypatch):
+    def missing(*a, **kw):
+        raise FileNotFoundError("non c'è")
+    monkeypatch.setattr(sdk, "delete_session", missing)
+    ClaudeSdkProvider(SETTINGS, runner=runner).delete_session("x")

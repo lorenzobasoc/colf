@@ -30,6 +30,10 @@ class AgentProvider(Protocol):
     async def run(self, message: str, system_prompt: str, tools: list[ToolSpec], session: str | None,
                   images: list[bytes] | None = None) -> AgentResult: ...  # images: JPEG, uno per foto
 
+    async def ask(self, instructions: str, text: str, schema: dict) -> dict: ...  # ProviderError se non risponde
+
+    def delete_session(self, session_id: str) -> None: ...  # non solleva
+
 
 class RouterProvider(Protocol):
     """Fase 2: router di decisione. Nessuna implementazione per ora."""
