@@ -191,7 +191,7 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "claude-agent-sdk" },
-    { name = "paper-trail", editable = "../paper-trail" },
+    { name = "paper-trail", git = "https://github.com/lorenzobasoc/paper-trail?rev=a6e5a573969eab6b8490ff1c2444998d1f67e935" },
     { name = "python-dotenv", specifier = ">=1.0.0" },
     { name = "python-telegram-bot", extras = ["job-queue"], specifier = ">=21" },
 ]
@@ -456,16 +456,7 @@ wheels = [
 [[package]]
 name = "paper-trail"
 version = "0.1.0"
-source = { editable = "../paper-trail" }
-
-[package.metadata]
-
-[package.metadata.requires-dev]
-dev = [
-    { name = "anyio", specifier = ">=4" },
-    { name = "pytest", specifier = ">=8.0" },
-]
-evals = [{ name = "claude-agent-sdk", specifier = ">=0.2.190" }]
+source = { git = "https://github.com/lorenzobasoc/paper-trail?rev=a6e5a573969eab6b8490ff1c2444998d1f67e935#a6e5a573969eab6b8490ff1c2444998d1f67e935" }
 
 [[package]]
 name = "pluggy"

@@ -32,7 +32,8 @@ Colf is only the agent that connects the modules: each one owns its data and log
 - Claude runs through the local `claude` CLI on the subscription login. The bot
   refuses to run if an API key or a similar variable is set in its environment.
 - The model and its effort are set in `config/chat.toml`.
-- The memory is a separate library, `paper-trail`: one SQLite file
+- The memory is a separate library,
+  [paper-trail](https://github.com/lorenzobasoc/paper-trail): one SQLite file
   (`MEMORY_DB_PATH`) with a diary, session and month summaries and memories. When a
   conversation is over, Claude summarises it in the background; a new message
   interrupts that. If the file cannot be opened the bot runs without memory.

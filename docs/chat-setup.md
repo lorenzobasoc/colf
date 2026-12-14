@@ -37,6 +37,8 @@ rm /tmp/colf.tgz
 Serve `uv` installato sul server (per tutti gli utenti, in un percorso che `root`
 vede). Nella cartella del codice, con il lock `uv.lock`. `UV_PYTHON_DOWNLOADS=never`
 impedisce a uv di scaricare un Python: usa quello di sistema, >= 3.13.
+Serve anche `git`: la memoria (`paper-trail`) si installa dal suo repo pubblico, alla
+versione fissata in `pyproject.toml`.
 
 ```sh
 ssh -t <host> 'cd /opt/colf && sudo env UV_PYTHON_DOWNLOADS=never uv sync --frozen --no-dev'

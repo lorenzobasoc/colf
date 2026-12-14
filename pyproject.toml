@@ -15,4 +15,4 @@ dependencies = [
 dev = ["pytest>=8.0"]
 
 [tool.uv.sources]
-paper-trail = { path = "../paper-trail", editable = true }
+paper-trail = { git = "https://github.com/lorenzobasoc/paper-trail", rev = "a6e5a573969eab6b8490ff1c2444998d1f67e935" }
