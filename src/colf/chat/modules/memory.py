@@ -12,6 +12,8 @@ Memoria:
 - Per un valore attuale (spese, peso, abitudini di oggi) usa lo strumento del servizio, anche se la memoria contiene una cifra.
 - Se ti serve qualcosa detto in passato e non è qui, cercalo con memoria_cerca e leggi il percorso.
 - "Ricordati che…": registra in `ricordi`. "Dimentica…": prima cerca, poi passa i percorsi esatti; se è ambiguo, chiedi.
+- Per dimenticare bastano i percorsi di ricordi e messaggi: le schede si riscrivono da sole. Il percorso di una
+  conversazione cancella tutto ciò che contiene: solo se l'utente chiede di dimenticare quell'intera conversazione.
 - Se la memoria non ha la risposta, dillo. Non inventare.
 """
 KINDS = ["decisione", "preferenza", "fatto"]
@@ -33,6 +35,8 @@ class MemoryModule:
         "tipo": {"type": "string", "enum": KINDS}, "testo": {"type": "string"}, "motivo": {"type": "string"},
         "sostituisce": {"type": "string", "description": "percorso del ricordo che questo rimpiazza"},
         "percorsi": {"type": "array", "items": {"type": "string"}, "description": "cosa dimenticare"},
+        "conversazione_intera": {"type": "boolean", "description": "vero solo se l'utente chiede di dimenticare "
+                                 "un'intera conversazione"},
     }, required=["azione"])
 
     def __init__(self, memory: Memory, fresh: Callable[[], bool], forget_session: Callable[[str], None],
@@ -81,7 +85,15 @@ class MemoryModule:
             paths = [str(p) for p in raw.get("percorsi") or []]
             if not paths:
                 raise ValueError("servono i percorsi")
-            titles = [_short(self.memory.read(p)["testo"].split("\n")[0]) for p in paths]
+            titles = []
+            for path in paths:
+                title = _short(self.memory.read(path)["testo"].split("\n")[0])
+                if self.memory.resolve(path)[0] == "session":
+                    if not raw.get("conversazione_intera"):
+                        raise ValueError(f"{path} è un'intera conversazione: passa i ricordi o i messaggi, oppure "
+                                         "conversazione_intera se l'utente vuole dimenticarla tutta")
+                    title = f"tutta la conversazione «{title}», con i ricordi nati lì"
+                titles.append(title)
             return {"action": action, "paths": paths, "titles": titles}
         raise ValueError(f"azione sconosciuta {action!r}")
 
@@ -117,7 +129,7 @@ class MemoryModule:
             elif item["action"] == "ricorda":
                 lines.append(f"• Ricorderò: {item['text']}")
             else:
-                lines += [f"• Dimentico: {title}" for title in item["titles"]]
+                lines += [f"• Dimentico {t}" if t.startswith("tutta ") else f"• Dimentico: {t}" for t in item["titles"]]
         note = TELEGRAM_NOTE if any("batch" in item for item in items) else ""
         return cards.fit("\n".join(lines + cards.errors(errors)), note)
 

@@ -72,3 +72,14 @@ def test_read_tools(env):
     hit = tools["memoria_cerca"]({"testo": "pesce"})["risultati"][0]
     assert "pesce" in tools["memoria_leggi"]({"percorso": hit["percorso"]})["testo"]
     assert tools["memoria_elenca"]({})["voci"]
+
+
+def test_a_whole_conversation_is_forgotten_only_on_explicit_request(env):
+    env.memory.close_current()
+    env.memory.message("user", "parliamo di ornitorinco e di palestra")
+    path = env.memory.search("palestra", where="messaggi")[0]["percorso"].rsplit("/", 2)[0]
+    for whole in (path, path + "/messaggi"):
+        items, errors = env.module.prepare([{"azione": "dimentica", "percorsi": [whole]}])
+        assert items == [] and "conversazione_intera" in errors[0]
+    items, card = written(env, {"azione": "dimentica", "percorsi": [path], "conversazione_intera": True})
+    assert "Dimentico tutta la conversazione" in card and env.memory.search("ornitorinco") == []
