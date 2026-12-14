@@ -5,13 +5,16 @@ a cloud LLM. I write to it in
 plain language, with text or photos, and it writes into my own services: expenses
 and the health diary.
 
-Each area it handles is a module behind one common interface, and each of my
-services is a module. Today there are three:
+Each area it handles is a module behind one common interface: each of my services
+is a module, and so is its memory. Today there are four:
 
 - **expenses**, through [money-ledger](https://github.com/lorenzobasoc/money-ledger);
 - **health diary** (sleep, mood, exercise, meals and activities), through
   [health-pillars](https://github.com/lorenzobasoc/health-pillars) (Pillars);
-- **Notion**.
+- **Notion**;
+- **memory** of past conversations, decisions and habits, through
+  [paper-trail](https://github.com/lorenzobasoc/paper-trail), a library of mine that
+  runs inside the bot.
 
 ## What it does
 
