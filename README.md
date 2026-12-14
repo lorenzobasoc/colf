@@ -19,6 +19,8 @@ services is a module. Today there are three:
   what to do.
 - **Expenses**: it records what I spend and answers questions about it.
 - **Health diary**: it logs how my days go, from sleep to meals and exercise.
+- **Memory**: it remembers past conversations, decisions and habits, forgets on
+  request, and `/ricordi` shows what it knows.
 - **Rollback**: anything it saves can be undone with one tap.
 
 Colf is only the agent that connects the modules: each one owns its data and logic.
@@ -30,8 +32,11 @@ Colf is only the agent that connects the modules: each one owns its data and log
 - Claude runs through the local `claude` CLI on the subscription login. The bot
   refuses to run if an API key or a similar variable is set in its environment.
 - The model and its effort are set in `config/chat.toml`.
-- The bot keeps the chat session state and a local log of its actions, in files set
-  by `CHAT_STATE_PATH` and `CHAT_LOG_PATH`.
+- The memory is a separate library, `paper-trail`: one SQLite file
+  (`MEMORY_DB_PATH`) with a diary, session and month summaries and memories. When a
+  conversation is over, Claude summarises it in the background; a new message
+  interrupts that. If the file cannot be opened the bot runs without memory.
+- The time zone and the current Claude session are kept in `CHAT_STATE_PATH`.
 - If the expense service is down at start, the bot still starts. Expense requests
   report an error until the service is back.
 

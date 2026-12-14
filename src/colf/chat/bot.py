@@ -5,14 +5,13 @@ import asyncio
 import contextlib
 import logging
 import secrets
-from datetime import datetime, timezone
-from pathlib import Path
+from datetime import datetime, timedelta, timezone
 from typing import Callable
 
 from telegram.constants import ChatAction
 from telegram.ext import Application, CallbackQueryHandler, CommandHandler, MessageHandler, filters
 
-from colf.chat import cards, chat_log
+from colf.chat import cards
 from colf.chat.agent import AgentError
 from colf.chat.modules.base import Module
 from colf.chat.state import ChatState
@@ -28,15 +27,22 @@ RUNNING = "⏳ Rollback in corso…"
 UNDO_SECONDS = 120
 ALBUM_WAIT = 1.5  # ponytail: finestra fissa; foto dell'album più distanti di così diventano due turni
 MAX_PHOTOS = 4  # per album; le altre si ignorano
+MAINTAIN_SECONDS = 300  # ogni quanto si cercano le conversazioni finite da riassumere
+IDLE_WITHOUT_MEMORY = timedelta(minutes=30)  # con la memoria lo decide lei
+NO_MEMORY = "⚠️ Memoria non disponibile."
 
 
 class ChatBot:
-    def __init__(self, agent, modules: list[Module], state: ChatState, chat_id: int, log_path: Path,
+    def __init__(self, agent, modules: list[Module], state: ChatState, chat_id: int, memory=None, ask=None,
+                 forget_session: Callable[[str], None] = lambda s: None,
                  now: Callable[[], datetime] = lambda: datetime.now(timezone.utc), undo_seconds: float = UNDO_SECONDS,
                  album_wait: float = ALBUM_WAIT):
         self.agent, self.undo_seconds, self.album_wait = agent, undo_seconds, album_wait
         self.modules = {m.key: m for m in modules}
-        self.state, self.chat_id, self.log_path, self.now = state, chat_id, log_path, now
+        self.state, self.chat_id, self.now = state, chat_id, now
+        self.memory, self.ask, self.forget_session = memory, ask, forget_session
+        self.extraction: asyncio.Task | None = None  # riassunto in corso: un messaggio lo interrompe
+        self.last_message: datetime | None = None
         self.lock = asyncio.Lock()  # una richiesta all'agente alla volta
         self.albums: dict[str, list] = {}  # media_group_id -> messaggi dell'album in raccolta
         self.undo: dict[str, dict] = {}  # token -> scrittura annullabile; si perde al riavvio
@@ -46,12 +52,48 @@ class ChatBot:
     def _mine(self, update) -> bool:
         return update.effective_chat is not None and update.effective_chat.id == self.chat_id
 
-    def _log(self, text, tools, proposals, outcome) -> None:
+    def _memo(self, method: str, *args):
+        """Una chiamata alla memoria: se fallisce la chat va avanti. Nel log mai il testo dei messaggi."""
+        if not self.memory:
+            return None
         try:
-            chat_log.append(self.log_path, {"ts": self.now().isoformat(), "text": text, "tools": tools,
-                                            "proposals": proposals, "outcome": outcome})
-        except OSError:
-            log.exception("registro dei messaggi non scritto")
+            return getattr(self.memory, method)(*args)
+        except Exception as e:
+            log.warning("memoria: %s non riuscito (%s)", method, type(e).__name__)
+            return None
+
+    def _new_conversation(self) -> None:
+        if self.memory:
+            if self._memo("begin"):
+                self.state.reset()
+            return
+        now = self.now()
+        if self.last_message and now - self.last_message > IDLE_WITHOUT_MEMORY:
+            self.state.reset()
+        self.last_message = now
+
+    async def _stop_extraction(self) -> None:
+        """La chat ha la precedenza: due CLI di Claude insieme non ci stanno. La sessione resta da riassumere."""
+        task, self.extraction = self.extraction, None
+        if task:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+    async def _extract(self) -> None:
+        try:
+            while await self.memory.process(self.ask, self.forget_session):
+                pass
+        except Exception as e:
+            log.warning("memoria: riassunto non riuscito (%s)", type(e).__name__)
+
+    async def maintain(self, context) -> None:
+        """Periodico: chiude le conversazioni ferme, fa la copia e scrive le schede mancanti."""
+        if not self.memory or self.lock.locked() or (self.extraction and not self.extraction.done()):
+            return
+        self._memo("close_idle")
+        self._memo("backup")
+        if self.ask:
+            self.extraction = asyncio.create_task(self._extract())
 
     async def _send(self, context, text: str, reply_markup=None):
         return await context.bot.send_message(chat_id=self.chat_id, text=text, reply_markup=reply_markup)
@@ -98,6 +140,9 @@ class ChatBot:
             await self._send(context, BUSY)
             return
         async with self.lock:
+            await self._stop_extraction()
+            self._new_conversation()
+            self._memo("message", "user", text)
             await self._send(context, TAKEN_PHOTO if photos else TAKEN)
             extra = len(photos) - MAX_PHOTOS
             if extra > 0:
@@ -113,21 +158,23 @@ class ChatBot:
                 if not isinstance(e, AgentError):
                     log.exception("errore imprevisto dell'agente")
                 self.state.reset()  # una sessione da riprendere rotta fallirebbe per sempre
-                self._log(text, [], [], "error")
                 await self._send(context, "⚠️ " + (e.user_message if isinstance(e, AgentError) else "Errore imprevisto: riprova."))
                 return
             finally:
                 typing.cancel()
-            kinds = [k for k, p in turn.proposals.items() if p.items is not None]
-            self._log(text, turn.tools, kinds, None)
+            if turn.session:
+                self._memo("add_sdk_session", turn.session)
+            for name, args in turn.reads:
+                self._memo("lookup", name, args)
+            if turn.text:
+                self._memo("message", "assistant", turn.text)
             for i in range(0, len(turn.text), cards.LIMIT):
                 await self._send(context, turn.text[i:i + cards.LIMIT])
-            meta = {"text": text, "tools": turn.tools}
             for key, module in self.modules.items():
                 if key in turn.proposals:
-                    await self._write(context, module, turn.proposals[key], meta)
+                    await self._write(context, module, turn.proposals[key])
 
-    async def _write(self, context, module: Module, proposal, meta: dict) -> None:
+    async def _write(self, context, module: Module, proposal) -> None:
         """Scrive subito e manda il riepilogo, con il rollback se qualcosa è stato scritto."""
         kind, items, errors = module.key, proposal.items, proposal.errors
         if items is None:
@@ -140,17 +187,18 @@ class ChatBot:
             undo = module.undo_items(items)
         except Exception as e:
             log.warning("scrittura %s non riuscita: %s", kind, e)
-            self._log(meta["text"], meta["tools"], [kind], "error")
+            if module.diary:
+                self._memo("action", f"Scrittura non riuscita: {e}", "error")
             await self._send(context, f"⚠️ Scrittura non riuscita: {e}\n{module.hint(e)}")
             return
-        self._log(meta["text"], meta["tools"], [kind], "written")
+        entry = self._memo("action", card, "written") if module.diary else None
         if not undo:
             await self._send(context, card)
             return
         token = secrets.token_urlsafe(8)
         sent = await self._send(context, card, cards.undo_keyboard(kind, token))
         self._offer_undo(context, token, {"kind": kind, "items": undo, "message_id": sent.message_id,
-                                          "card": card, **meta})
+                                          "card": card, "entry": entry})
 
     def _offer_undo(self, context, token: str, entry: dict) -> None:
         self.undo[token] = entry
@@ -161,8 +209,14 @@ class ChatBot:
     async def _expire(self, context, token: str) -> None:
         await asyncio.sleep(self.undo_seconds)
         entry = self.undo.pop(token, None)
-        if entry:
-            await self._edit(context, entry["message_id"], None)
+        if not entry:
+            return
+        await self._edit(context, entry["message_id"], None)
+        async with self.lock:  # mai in mezzo a un turno: chi dimentica riparte da una conversazione pulita
+            try:
+                await asyncio.to_thread(self.modules[entry["kind"]].expired, entry["items"])
+            except Exception as e:
+                log.warning("chiusura di %s non riuscita (%s)", entry["kind"], type(e).__name__)
 
     async def on_callback(self, update, context) -> None:
         if not self._mine(update):
@@ -192,7 +246,6 @@ class ChatBot:
             results = await asyncio.to_thread(module.rollback, p["items"])
         except Exception as e:
             log.warning("rollback %s non riuscito: %s", kind, e)
-            self._log(p["text"], p["tools"], [kind], "error")
             if module.retryable(e):  # non è cambiato nulla: il bottone resta
                 self._offer_undo(context, token, p)
             failure = f"⚠️ ROLLBACK NON FATTO: {e}\n{module.hint(e)}"
@@ -202,19 +255,33 @@ class ChatBot:
         failed = [f"• {label} — {msg}" for label, ok, msg in results if not ok]
         outcome = "⚠️ ROLLBACK FATTO SOLO IN PARTE:\n" + "\n".join(failed) if failed else UNDONE
         await self._edit(context, p["message_id"], cards.fit(f"{outcome}\n\n{p['card']}"))
-        self._log(p["text"], p["tools"], [kind], "undone")
+        if p["entry"] and not failed:
+            self._memo("set_outcome", p["entry"], "undone")
 
     async def on_new(self, update, context) -> None:
         if not self._mine(update):
             return
         self.state.reset()
+        self._memo("close_current")
         await self._send(context, "🆕 Nuova conversazione.")
+
+    async def on_memories(self, update, context) -> None:
+        if not self._mine(update):
+            return
+        page = self._memo("html")
+        if page is None:
+            await self._send(context, NO_MEMORY)
+            return
+        await context.bot.send_document(chat_id=self.chat_id, document=page.encode(), filename="ricordi.html")
 
 
 def build_application(token: str, bot: ChatBot) -> Application:
     # concurrent_updates: senza, gli update sono in fila e la risposta "sto ancora rispondendo" non arriva mai.
     app = Application.builder().token(token).concurrent_updates(True).build()
     app.add_handler(CommandHandler("nuova", bot.on_new))
+    app.add_handler(CommandHandler("ricordi", bot.on_memories))
+    if bot.memory and app.job_queue:
+        app.job_queue.run_repeating(bot.maintain, interval=MAINTAIN_SECONDS, first=10)
     app.add_handler(CallbackQueryHandler(bot.on_callback))
     content = (filters.TEXT & ~filters.COMMAND) | filters.PHOTO
     app.add_handler(MessageHandler(content & filters.UpdateType.MESSAGE, bot.on_message))

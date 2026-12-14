@@ -1,12 +1,10 @@
 import asyncio
-import json
-import os
 from datetime import date, datetime, timedelta, timezone
 from types import SimpleNamespace
 
 import pytest
+from paper_trail import Memory
 
-from colf.chat import chat_log
 from colf.chat import cards
 from colf.chat.agent import AgentError, Turn
 from colf.chat.modules.base import Proposal
@@ -90,6 +88,7 @@ class FakeAgent:
 class FakeBot:
     def __init__(self):
         self.sent, self.edits, self.actions, self.next_id = [], [], [], 100
+        self.documents = []
 
     async def send_message(self, chat_id, text, reply_markup=None):
         self.next_id += 1
@@ -104,6 +103,9 @@ class FakeBot:
 
     async def send_chat_action(self, chat_id, action):
         self.actions.append(action)
+
+    async def send_document(self, chat_id, document, filename):
+        self.documents.append((filename, document))
 
 
 class Query:
@@ -149,17 +151,18 @@ def cb(data, message_id, chat=CHAT):
 
 
 class Env:
-    def __init__(self, tmp_path, *results, commit_error=None, remove_error=None, undo_seconds=60, album_wait=0):
+    def __init__(self, tmp_path, *results, commit_error=None, remove_error=None, undo_seconds=60, album_wait=0,
+                 ask=None, memory=True, now=lambda: NOW):
         self.agent = FakeAgent(*results)
-        self.written, self.rolled_back = [], []
+        self.written, self.rolled_back, self.expired = [], [], []
         self.state = ChatState(tmp_path / "state.json")
-        self.log = tmp_path / "log.jsonl"
+        self.memory = Memory(tmp_path / "m.sqlite", now) if memory else None
         self.tg = FakeBot()
         self.ctx = SimpleNamespace(bot=self.tg, chat_data={})
         self.write_error, self.rollback_error = commit_error, remove_error
         modules = [FakeModule("exp", self, "💸 Spese"), FakeModule("pil", self, "📋 Pillars · oggi")]
-        self.bot = ChatBot(self.agent, modules, self.state, CHAT, self.log, now=lambda: NOW, undo_seconds=undo_seconds,
-                           album_wait=album_wait)
+        self.bot = ChatBot(self.agent, modules, self.state, CHAT, self.memory, ask=ask, now=now,
+                           undo_seconds=undo_seconds, album_wait=album_wait)
 
     @property
     def committed(self):
@@ -289,34 +292,108 @@ async def test_nuova_resets_session(tmp_path):
     assert e.state.session_for("fake") is None and e.tg.sent
 
 
-async def test_log_records_message_and_outcome(tmp_path):
-    e = Env(tmp_path, turn(exp=[ITEM], tools=["proponi_spese"]))
+def diary(e):
+    with e.memory.tx() as db:
+        return [(r["type"], r["outcome"]) for r in db.execute("SELECT type, outcome FROM entries ORDER BY id")]
+
+
+async def test_diary_records_message_answer_and_outcome(tmp_path):
+    e = Env(tmp_path, turn(text="fatto", exp=[ITEM]))
     await e.bot.on_message(msg("cena 200 euro"), e.ctx)
     await e.tap(e.cards()[0])
-    lines = [json.loads(l) for l in e.log.read_text().splitlines()]
-    assert [l["outcome"] for l in lines] == [None, "written", "undone"]
-    assert lines[0]["text"] == "cena 200 euro" and lines[0]["tools"] == ["proponi_spese"] and lines[0]["proposals"] == ["exp"]
-    assert os.stat(e.log).st_mode & 0o777 == 0o600
+    assert diary(e) == [("user", None), ("assistant", None), ("action", "undone")]
 
 
-def test_log_prune_drops_old_lines(tmp_path):
-    path = tmp_path / "log.jsonl"
-    chat_log.append(path, {"ts": (NOW - timedelta(days=91)).isoformat(), "text": "vecchio"})
-    chat_log.append(path, {"ts": (NOW - timedelta(days=89)).isoformat(), "text": "recente"})
-    chat_log.prune(path, NOW)
-    assert [json.loads(l)["text"] for l in path.read_text().splitlines()] == ["recente"]
-    assert os.stat(path).st_mode & 0o777 == 0o600
+async def test_diary_records_reads_sdk_session_and_failed_writes(tmp_path):
+    result = turn(text="", exp=[ITEM])
+    result.reads, result.session = [("spese_mese", {"mese": 12})], "sdk-1"
+    e = Env(tmp_path, result, commit_error=RuntimeError("giù"))
+    await e.bot.on_message(msg("cena"), e.ctx)
+    assert diary(e) == [("user", None), ("read", None), ("action", "error")]
+    with e.memory.tx() as db:
+        assert "sdk-1" in db.execute("SELECT sdk_ids FROM sessions").fetchone()[0]
+
+
+async def test_broken_memory_does_not_stop_the_chat(tmp_path, caplog):
+    e = Env(tmp_path, turn(text="eccomi"))
+    e.memory.close()
+    await e.bot.on_message(msg("parola riservata"), e.ctx)
+    assert e.tg.sent[-1]["text"] == "eccomi" and "parola riservata" not in caplog.text
+
+
+async def test_without_memory_an_idle_conversation_still_restarts(tmp_path):
+    clock = [NOW]
+    e = Env(tmp_path, turn(), turn(), turn(), memory=False, now=lambda: clock[0])
+    await e.bot.on_message(msg("uno"), e.ctx)
+    e.state.set_session("fake", "s1")
+    clock[0] += timedelta(minutes=29)
+    await e.bot.on_message(msg("due"), e.ctx)
+    assert e.state.session_for("fake") == "s1"
+    clock[0] += timedelta(minutes=31)
+    await e.bot.on_message(msg("tre"), e.ctx)
+    assert e.state.session_for("fake") is None
+
+
+async def test_new_closes_the_memory_session(tmp_path):
+    e = Env(tmp_path, turn())
+    await e.bot.on_message(msg("ciao"), e.ctx)
+    await e.bot.on_new(msg("/nuova"), e.ctx)
+    with e.memory.tx() as db:
+        assert db.execute("SELECT state FROM sessions").fetchone()[0] == "pending"
+
+
+async def test_message_interrupts_extraction(tmp_path):
+    started = asyncio.Event()
+
+    async def slow(*_):
+        started.set()
+        await asyncio.sleep(60)
+
+    e = Env(tmp_path, turn(), ask=slow)
+    e.memory.message("user", "vecchia")
+    e.memory.close_current()
+    await e.bot.maintain(e.ctx)
+    await started.wait()
+    await asyncio.wait_for(e.bot.on_message(msg("ciao"), e.ctx), 2)
+    assert e.bot.extraction is None and (tmp_path / "m.sqlite.bak").exists()
+
+
+async def test_maintain_writes_the_cards(tmp_path):
+    async def ask(*_):
+        return {"titolo": "Sport", "di_cosa": "palestra", "importante": "", "in_sospeso": "", "approfondisci": "",
+                "ricordi": []}
+
+    e = Env(tmp_path, ask=ask)
+    e.memory.message("user", "palestra")
+    e.memory.close_current()
+    await e.bot.maintain(e.ctx)
+    await e.bot.extraction
+    assert e.memory.search("palestra", where="sessioni")
+
+
+async def test_ricordi_sends_the_page(tmp_path):
+    e = Env(tmp_path)
+    await e.bot.on_memories(msg("/ricordi"), e.ctx)
+    [(name, document)] = e.tg.documents
+    assert name == "ricordi.html" and b"Ricordi" in document
+
+
+async def test_expired_rollback_tells_the_module(tmp_path):
+    e = Env(tmp_path, turn(exp=[ITEM]), undo_seconds=0.01)
+    await e.bot.on_message(msg("cena"), e.ctx)
+    await asyncio.sleep(0.05)
+    assert e.expired == [("exp", [ITEM])]
 
 
 def test_build_application_concurrent():
-    app = build_application("123:abc", ChatBot(FakeAgent(), [], None, CHAT, None))
+    app = build_application("123:abc", ChatBot(FakeAgent(), [], None, CHAT))
     assert app.concurrent_updates > 1 and app.handlers
 
 
 def test_edited_messages_not_handled():
     from telegram import Chat, Message, Update
     from telegram.ext import MessageHandler
-    app = build_application("123:abc", ChatBot(FakeAgent(), [], None, CHAT, None))
+    app = build_application("123:abc", ChatBot(FakeAgent(), [], None, CHAT))
     handler = next(h for h in app.handlers[0] if isinstance(h, MessageHandler))
     m = Message(1, datetime(2026, 12, 9, tzinfo=timezone.utc), Chat(CHAT, "private"), text="ciao")
     assert handler.check_update(Update(1, message=m))

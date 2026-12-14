@@ -121,5 +121,15 @@ Il bot risponde con un errore su login e limiti. Rifare il login come sopra (pun
 ssh -t <host> 'sudo systemctl disable --now colf-chat'
 ```
 
-Il registro dei messaggi è `/var/lib/colf/chat-log.jsonl` (permessi 600; le righe più
-vecchie di 90 giorni vengono tolte all'avvio).
+## La memoria
+
+Sta in `/var/lib/colf/memory.sqlite` (permessi 600), con una copia al giorno in
+`memory.sqlite.bak` sullo stesso disco: protegge da un file rovinato, non dalla perdita del
+server. Il comando `/ricordi` del bot mostra cosa c'è dentro.
+
+Le versioni precedenti tenevano un registro in `/var/lib/colf/chat-log.jsonl`, che non si usa
+più: dopo l'aggiornamento eliminarlo a mano.
+
+```sh
+ssh -t <host> 'sudo rm -f /var/lib/colf/chat-log.jsonl'
+```
