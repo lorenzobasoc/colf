@@ -3,12 +3,15 @@
 Neutro rispetto al fornitore: nessun import di SDK LLM qui."""
 import asyncio
 import contextlib
+import html
 import logging
+import re
 import secrets
 from datetime import datetime, timedelta, timezone
 from typing import Callable
 
 from telegram.constants import ChatAction
+from telegram.error import BadRequest
 from telegram.ext import Application, CallbackQueryHandler, CommandHandler, MessageHandler, filters
 
 from colf.chat import cards
@@ -17,6 +20,18 @@ from colf.chat.modules.base import Module
 from colf.chat.state import ChatState
 
 log = logging.getLogger(__name__)
+
+
+def to_html(text: str) -> str:
+    """Markdown minimo (**grassetto**, _corsivo_, `codice`) in HTML di Telegram; il resto resta testo."""
+    parts = re.split(r"(`[^`\n]+`)", html.escape(text, quote=False))
+    for i, part in enumerate(parts):
+        if i % 2:
+            parts[i] = f"<code>{part[1:-1]}</code>"
+        else:
+            part = re.sub(r"\*\*(?=\S)(.+?)(?<=\S)\*\*", r"<b>\1</b>", part)
+            parts[i] = re.sub(r"(?<![\w])_(?=\S)([^_\n]+?)(?<=\S)_(?!\w)", r"<i>\1</i>", part)
+    return "".join(parts)
 BUSY = "⏳ Sto ancora rispondendo…"
 STALE = "Non si può più annullare."
 GONE = "⚠️ ROLLBACK NON FATTO: tempo scaduto o bot riavviato. La modifica è ancora salvata."
@@ -93,7 +108,13 @@ class ChatBot:
         if self.ask:
             self.extraction = asyncio.create_task(self._extract())
 
-    async def _send(self, context, text: str, reply_markup=None):
+    async def _send(self, context, text: str, reply_markup=None, formatted: bool = False):
+        if formatted:  # ponytail: se Telegram rifiuta l'HTML (tag spezzato dal taglio) si rimanda il testo semplice
+            try:
+                return await context.bot.send_message(chat_id=self.chat_id, text=to_html(text), parse_mode="HTML",
+                                                      reply_markup=reply_markup)
+            except BadRequest:
+                log.warning("HTML rifiutato, invio come testo semplice")
         return await context.bot.send_message(chat_id=self.chat_id, text=text, reply_markup=reply_markup)
 
     async def _edit(self, context, message_id: int, text: str | None, reply_markup=None) -> None:
@@ -168,7 +189,7 @@ class ChatBot:
             if turn.text:
                 self._memo("message", "assistant", turn.text)
             for i in range(0, len(turn.text), cards.LIMIT):
-                await self._send(context, turn.text[i:i + cards.LIMIT])
+                await self._send(context, turn.text[i:i + cards.LIMIT], formatted=True)
             for key, module in self.modules.items():
                 if key in turn.proposals:
                     await self._write(context, module, turn.proposals[key])

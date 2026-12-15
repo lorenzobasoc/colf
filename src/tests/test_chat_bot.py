@@ -90,7 +90,7 @@ class FakeBot:
         self.sent, self.edits, self.actions, self.next_id = [], [], [], 100
         self.documents = []
 
-    async def send_message(self, chat_id, text, reply_markup=None):
+    async def send_message(self, chat_id, text, reply_markup=None, parse_mode=None):
         self.next_id += 1
         self.sent.append({"chat_id": chat_id, "text": text, "markup": reply_markup, "id": self.next_id})
         return SimpleNamespace(message_id=self.next_id)
@@ -473,3 +473,8 @@ async def test_rollback_after_restart_says_so_in_the_message(tmp_path):
     edit = e.tg.edits[-1]
     assert edit["id"] == 5 and edit["markup"] is None
     assert edit["text"].startswith("⚠️ ROLLBACK NON FATTO") and "📋 Pillars · oggi" in edit["text"]
+
+
+def test_to_html():
+    from colf.chat.bot import to_html
+    assert to_html("**ok** _sì_ `a<b` snake_case_x & 2*3") == "<b>ok</b> <i>sì</i> <code>a&lt;b</code> snake_case_x &amp; 2*3"
