@@ -54,6 +54,8 @@ class NotionNotes:
                 body["start_cursor"] = cursor
             r = self.request("POST", "/v1/search", body)
             for p in r["results"]:
+                if p.get("parent", {}).get("type") == "database_id":
+                    continue  # riga di un database (un progetto, una spesa…): è contenuto di una nota, non una nota
                 title = next((t for t in p["properties"].values() if t["type"] == "title"), {"title": []})
                 out.append((p["id"], "".join(x["plain_text"] for x in title["title"]) or "(senza titolo)"))
             if not r.get("has_more"):

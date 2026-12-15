@@ -27,6 +27,12 @@ def test_pages_reads_title_property():
         "query": "spesa", "filter": {"property": "object", "value": "page"}, "page_size": 100})
 
 
+def test_pages_skips_database_rows():
+    row = {**page("r1", "un progetto"), "parent": {"type": "database_id", "database_id": "d1"}}
+    fake = FakeRequest({"results": [page("p1", "Progetti"), row], "has_more": False})
+    assert NotionNotes(fake).pages() == [("p1", "Progetti")]
+
+
 def test_pages_follows_cursor():
     fake = FakeRequest({"results": [page("p1", "a")], "has_more": True, "next_cursor": "c1"},
                        {"results": [page("p2", "b")], "has_more": False})
