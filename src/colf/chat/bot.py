@@ -18,8 +18,6 @@ from colf.chat.state import ChatState
 
 log = logging.getLogger(__name__)
 BUSY = "⏳ Sto ancora rispondendo…"
-TAKEN = "👀 Ricevuto, ci penso…"
-TAKEN_PHOTO = "📷 Foto ricevuta, la guardo…"
 STALE = "Non si può più annullare."
 GONE = "⚠️ ROLLBACK NON FATTO: tempo scaduto o bot riavviato. La modifica è ancora salvata."
 UNDONE = "↩️ ROLLBACK FATTO: modifica annullata."
@@ -143,7 +141,6 @@ class ChatBot:
             await self._stop_extraction()
             self._new_conversation()
             self._memo("message", "user", text)
-            await self._send(context, TAKEN_PHOTO if photos else TAKEN)
             extra = len(photos) - MAX_PHOTOS
             if extra > 0:
                 await self._send(context, f"⚠️ Ne accetto al massimo {MAX_PHOTOS} per album: ignorate le altre {extra}.")

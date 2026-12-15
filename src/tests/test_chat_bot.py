@@ -8,7 +8,7 @@ from paper_trail import Memory
 from colf.chat import cards
 from colf.chat.agent import AgentError, Turn
 from colf.chat.modules.base import Proposal
-from colf.chat.bot import BUSY, TAKEN_PHOTO, ChatBot, build_application
+from colf.chat.bot import BUSY, ChatBot, build_application
 from colf.chat.pillars import PillarsChange
 from colf.chat.state import ChatState
 
@@ -282,7 +282,7 @@ async def test_agent_error_message_and_lock_released(tmp_path):
 async def test_long_answer_split(tmp_path):
     e = Env(tmp_path, turn("x" * 5000))
     await e.bot.on_message(msg("dimmi tutto"), e.ctx)
-    assert [len(m["text"]) for m in e.tg.sent[1:]] == [4096, 904]
+    assert [len(m["text"]) for m in e.tg.sent] == [4096, 904]
 
 
 async def test_nuova_resets_session(tmp_path):
@@ -410,12 +410,12 @@ def test_edited_messages_not_handled():
     assert not handler.check_update(Update(2, edited_message=m))
 
 
-async def test_acknowledges_before_working(tmp_path):
+async def test_only_typing_before_working(tmp_path):
     e = Env(tmp_path, turn("ok"))
     e.agent.gate = asyncio.Event()
     task = asyncio.create_task(e.bot.on_message(msg("ciao"), e.ctx))
     await asyncio.sleep(0.01)
-    assert [m["text"] for m in e.tg.sent] == ["👀 Ricevuto, ci penso…"]
+    assert [m["text"] for m in e.tg.sent] == [] and "typing" in e.tg.actions
     e.agent.gate.set()
     await task
 
@@ -424,7 +424,7 @@ async def test_photo_is_downloaded_and_sent_to_agent(tmp_path):
     e = Env(tmp_path, turn("", pil=[ENTRY]))
     await e.bot.on_message(photo_msg(b"jpeg", caption="pranzo"), e.ctx)
     assert e.agent.calls == ["[foto] pranzo"] and e.agent.images == [[b"jpeg"]]
-    assert e.tg.sent[0]["text"] == "📷 Foto ricevuta, la guardo…" and len(e.tg.sent) == 2 and e.cards()
+    assert len(e.tg.sent) == 1 and e.cards()
 
 
 async def test_album_is_one_turn_with_both_images(tmp_path):
@@ -432,7 +432,7 @@ async def test_album_is_one_turn_with_both_images(tmp_path):
     await asyncio.gather(e.bot.on_message(photo_msg(b"1", "g1"), e.ctx),
                          e.bot.on_message(photo_msg(b"2", "g1", caption="cena"), e.ctx))
     assert e.agent.calls == ["[foto] cena"] and e.agent.images == [[b"1", b"2"]]
-    assert [m["text"] for m in e.tg.sent].count(TAKEN_PHOTO) == 1 and BUSY not in [m["text"] for m in e.tg.sent]
+    assert BUSY not in [m["text"] for m in e.tg.sent]
 
 
 async def test_two_albums_do_not_mix(tmp_path):
