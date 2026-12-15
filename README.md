@@ -11,7 +11,7 @@ is a module, and so is its memory. Today there are four:
 - **expenses**, through [money-ledger](https://github.com/lorenzobasoc/money-ledger);
 - **health diary** (sleep, mood, exercise, meals and activities), through
   [health-pillars](https://github.com/lorenzobasoc/health-pillars) (Pillars);
-- **Notion**;
+- **notes** (Notion for now, behind a small interface): reads and edits the pages shared with the integration;
 - **memory** of past conversations, decisions and habits, through
   [paper-trail](https://github.com/lorenzobasoc/paper-trail), a library of mine that
   runs inside the bot.

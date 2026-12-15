@@ -61,7 +61,8 @@ ssh -t <host> '(sudo test -e /etc/colf/chat.env || sudo install -m 640 -o root -
 Variabili richieste: `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID`, `EXPENSES_URL`,
 `EXPENSES_TOKEN`, `PILLARS_URL`, `PILLARS_TOKEN`. Opzionali: `CLAUDE_BIN` (percorso
 della CLI `claude` dell'utente `colf`), `CHAT_DEFAULT_TZ` (fuso iniziale, es.
-`UTC`), `CHAT_CONFIG_PATH`.
+`UTC`), `CHAT_CONFIG_PATH`, `NOTION_TOKEN` (note su Notion: lo stesso token dell'integrazione già usata da money-ledger, in
+`/etc/colf/money-ledger.env`; Colf vede le pagine condivise con quell'integrazione; senza, il modulo note non parte).
 
 Il token del servizio spese (`EXPENSES_TOKEN`) deve essere uguale a quello
 configurato sul servizio spese. Lo stesso vale per Pillars.

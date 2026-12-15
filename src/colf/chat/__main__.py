@@ -68,6 +68,10 @@ def main() -> None:
     # Un modulo per ambito: per aggiungerne uno basta implementare `Module` e metterlo qui.
     modules = [ExpensesModule(expenses, today, shared_with),
                PillarsModule(PillarsClient.from_env(env["PILLARS_URL"], env["PILLARS_TOKEN"]), today)]
+    if env.get("NOTION_TOKEN"):  # senza token il bot parte senza note
+        from colf.chat.modules.notes import NotesModule
+        from colf.chat.notes import NotionNotes
+        modules.append(NotesModule(NotionNotes.from_env(env["NOTION_TOKEN"])))
     cfg = config.load()  # CHAT_CONFIG_PATH; CLAUDE_BIN lo legge il fornitore
     provider = config.build_agent_provider(cfg)
     timeout_s = float(cfg.agent.get("timeout_s", 120))
