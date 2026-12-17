@@ -23,8 +23,8 @@ class Notes(Protocol):
 
     def blocks(self, page_id: str) -> list[Block]: ...
 
-    def add(self, page_id: str, text: str, after: str | None) -> str:
-        """Nuovo paragrafo dopo il blocco `after`, o in coda. Ritorna l'id del nuovo blocco."""
+    def add(self, page_id: str, text: str, after: str | None, block_type: str = "paragraph") -> str:
+        """Nuovo blocco (`block_type`, default paragrafo) dopo il blocco `after`, o in coda. Ritorna l'id del nuovo blocco."""
 
     def edit(self, block_id: str, block_type: str, text: str) -> None:
         """Sostituisce il testo del blocco (la formattazione interna si perde)."""
@@ -74,8 +74,8 @@ class NotionNotes:
                 return out
             path = f"/v1/blocks/{page_id}/children?page_size=100&start_cursor={r['next_cursor']}"
 
-    def add(self, page_id: str, text: str, after: str | None) -> str:
-        body = {"children": [{"object": "block", "type": "paragraph", "paragraph": _rich(text)}]}
+    def add(self, page_id: str, text: str, after: str | None, block_type: str = "paragraph") -> str:
+        body = {"children": [{"object": "block", "type": block_type, block_type: _rich(text)}]}
         if after:
             body["after"] = after
         return self.request("PATCH", f"/v1/blocks/{page_id}/children", body)["results"][0]["id"]

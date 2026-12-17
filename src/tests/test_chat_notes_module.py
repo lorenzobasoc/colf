@@ -27,7 +27,7 @@ class FakeNotes:
 
     def pages_fail(self): self.title_fails = True
 
-    def add(self, page_id, text, after):
+    def add(self, page_id, text, after, block_type="paragraph"):
         self._do("add", page_id, text, after)
         return f"new{len(self.log)}"
     def edit(self, block_id, block_type, text): self._do("edit", block_id, block_type, text)
@@ -46,7 +46,7 @@ def test_prepare_valid():
         {"operazione": "elimina", "pagina": "p1", "blocco": "b1"}])
     assert errors == []
     assert [(i["op"], i["block"], i["type"]) for i in items] == [
-        ("aggiungi", None, None), ("aggiungi", "b1", None), ("modifica", "b3", "to_do"), ("elimina", "b1", "paragraph")]
+        ("aggiungi", None, "paragraph"), ("aggiungi", "b1", "paragraph"), ("modifica", "b3", "to_do"), ("elimina", "b1", "paragraph")]
     assert items[0]["title"] == "Lista spesa"
 
 
