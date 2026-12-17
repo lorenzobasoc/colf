@@ -44,6 +44,9 @@ versione fissata in `pyproject.toml`.
 ssh -t <host> 'cd /opt/colf && sudo env UV_PYTHON_DOWNLOADS=never uv sync --frozen --no-dev'
 ```
 
+Se `uv` non è nel PATH di `root` (`env: 'uv': No such file or directory`), nel comando va
+il suo percorso completo.
+
 Il servizio usa `/opt/colf/.venv/bin/python`.
 
 Il bot parte anche se il servizio spese è giù: in quel caso le schede usano il nome
@@ -67,7 +70,7 @@ della CLI `claude` dell'utente `colf`), `CHAT_DEFAULT_TZ` (fuso iniziale, es.
 Il token del servizio spese (`EXPENSES_TOKEN`) deve essere uguale a quello
 configurato sul servizio spese. Lo stesso vale per Pillars.
 
-Non impostare `ANTHROPIC_API_KEY` o variabili simili: il bot rifiuta le
+Non impostare `ANTHROPIC_API_KEY` o variabili simili: il profilo `claude` rifiuta le
 configurazioni con chiave API e usa solo il login claude.ai.
 
 ## 4. Login di Claude
@@ -113,6 +116,26 @@ Dal telefono, con il journal aperto:
 4. **Scrittura e rollback.** Una spesa e una modifica Pillars di prova: controllare
    che compaiano nel servizio spese e in Pillars. Poi il tasto Rollback su entrambe:
    le voci devono sparire, e dopo 2 minuti il tasto scompare.
+
+## Cambiare LLM
+
+`use` in `config/chat.toml` sceglie uno dei profili `[agent.*]` dello stesso file:
+
+- `provider = "claude-agent-sdk"`: la CLI `claude`, sull'abbonamento (default).
+- `provider = "api"`: qualsiasi API in formato OpenAI chat completions, con tool calling
+  (e immagini, per le foto). Campi: `base_url`, `model`, `api_key_env` (nome della variabile
+  con la key; da omettere se l'endpoint non la vuole, es. Ollama).
+
+Per passare per esempio a OpenRouter:
+
+1. aggiungere `OPENROUTER_API_KEY=...` a `/etc/colf/chat.env`;
+2. mettere `use = "openrouter"` in `config/chat.toml` (nel repo e poi deploy: una modifica
+   fatta solo in `/opt/colf` viene sovrascritta dal deploy successivo);
+3. `sudo systemctl restart colf-chat`, poi rifare i "Controlli al primo avvio" e provare una foto.
+
+Per tornare indietro, `use = "claude"` e riavvio. Il login di Claude serve solo al profilo `claude`.
+La conversazione in corso non passa da un fornitore all'altro; la memoria sì. Le sessioni
+del profilo `api` stanno in `chat-sessions/` accanto a `CHAT_STATE_PATH`.
 
 ## Se si perde il login di Claude
 
