@@ -66,6 +66,13 @@ def _result_error(subtype: str | None) -> ProviderError:
     return ProviderError("Errore di Claude: controllare login e limiti dell'abbonamento")
 
 
+def delete_session(session_id: str) -> None:
+    try:
+        sdk.delete_session(session_id, directory=str(_cwd()))
+    except (OSError, ValueError):  # FileNotFoundError compresa: non c'è niente da cancellare
+        pass
+
+
 class ClaudeSdkProvider:
     name = "claude-agent-sdk"
 
@@ -144,7 +151,4 @@ class ClaudeSdkProvider:
         return answers[-1]
 
     def delete_session(self, session_id: str) -> None:
-        try:
-            sdk.delete_session(session_id, directory=str(_cwd()))
-        except (OSError, ValueError):  # FileNotFoundError compresa: non c'è niente da cancellare
-            pass
+        delete_session(session_id)

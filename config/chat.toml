@@ -1,12 +1,21 @@
-# Fornitori della chat. Cambiare fornitore = cambiare `provider` (e modello o URL) qui.
-# I segreti restano nell'ambiente (es. ROUTER_API_KEY), mai in questo file.
+# Come Colf chiama l'LLM. Per cambiare: cambia `use` e riavvia il bot.
+# I segreti restano nell'ambiente (.env), mai in questo file: qui c'è solo il nome della variabile.
 
 [agent]
-provider = "claude-agent-sdk"   # chiave del registro AGENTS (src/colf/chat/providers/__init__.py)
-model = "claude-sonnet-5-5"
-effort = "low"                  # poco ragionamento: deve solo capire cosa chiamare
+use = "claude"                  # uno dei profili [agent.*] qui sotto
 timeout_s = 120
 max_turns = 12
+
+[agent.claude]                  # CLI, sull'abbonamento
+provider = "claude-agent-sdk"
+model = "claude-sonnet-5-5"
+effort = "low"                  # poco ragionamento: deve solo capire cosa chiamare
+
+[agent.openrouter]              # API a consumo; serve OPENROUTER_API_KEY
+provider = "api"
+base_url = "https://openrouter.ai/api/v1"
+model = "google/gemini-2.5-flash"
+api_key_env = "OPENROUTER_API_KEY"
 
 [router]                        # fase 2; in fase 1 solo "none"
 provider = "none"

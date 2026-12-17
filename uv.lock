@@ -178,6 +178,7 @@ version = "0.1.0"
 source = { virtual = "." }
 dependencies = [
     { name = "claude-agent-sdk" },
+    { name = "httpx" },
     { name = "paper-trail" },
     { name = "python-dotenv" },
     { name = "python-telegram-bot", extra = ["job-queue"] },
@@ -191,6 +192,7 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "claude-agent-sdk" },
+    { name = "httpx" },
     { name = "paper-trail", git = "https://github.com/lorenzobasoc/paper-trail?rev=a6e5a573969eab6b8490ff1c2444998d1f67e935" },
     { name = "python-dotenv", specifier = ">=1.0.0" },
     { name = "python-telegram-bot", extras = ["job-queue"], specifier = ">=21" },

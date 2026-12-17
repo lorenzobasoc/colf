@@ -34,7 +34,8 @@ Colf is only the agent that connects the modules: each one owns its data and log
   calls the tools of the modules to read and write.
 - Claude runs through the local `claude` CLI on the subscription login. The bot
   refuses to run if an API key or a similar variable is set in its environment.
-- The model and its effort are set in `config/chat.toml`.
+- How the model is called is set in `config/chat.toml`: `use` picks a profile, either
+  the Claude CLI or any OpenAI-compatible HTTP API. Switching is that line and a restart.
 - The memory is a separate library,
   [paper-trail](https://github.com/lorenzobasoc/paper-trail): one SQLite file
   (`MEMORY_DB_PATH`) with a diary, session and month summaries and memories. When a

@@ -42,6 +42,9 @@ def test_switch_provider_by_file_only(tmp_path, monkeypatch):
         def __init__(self, settings):
             self.settings = settings
 
+        def delete_session(self, session_id):
+            pass
+
     monkeypatch.setitem(providers.AGENTS, "fake", FakeProvider)
     p = tmp_path / "c.toml"
     p.write_text('[agent]\nprovider = "fake"\nmodel = "m"\n[router]\nprovider = "none"\n')

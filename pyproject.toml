@@ -6,6 +6,7 @@ readme = "README.md"
 requires-python = ">=3.13"
 dependencies = [
     "claude-agent-sdk",
+    "httpx",
     "paper-trail",
     "python-telegram-bot[job-queue]>=21",
     "python-dotenv>=1.0.0",
