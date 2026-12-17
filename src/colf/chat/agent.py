@@ -6,7 +6,7 @@ from pathlib import Path
 
 from colf.chat.providers.base import AgentProvider, ProviderError
 from colf.chat.modules.base import Proposal
-from colf.chat.tools import AgentDeps, Proposals, build_tools
+from colf.chat.tools import AgentDeps, Proposals, Write, build_tools
 
 log = logging.getLogger(__name__)
 PROMPT = (Path(__file__).with_name("prompt.md")).read_text(encoding="utf-8")
@@ -47,10 +47,10 @@ class Agent:
                 log.warning("contesto del modulo %s non disponibile", m.key, exc_info=True)
         return "".join(p + "\n" for p in parts if p)
 
-    async def run(self, message: str, images: list[bytes] | None = None) -> Turn:
+    async def run(self, message: str, images: list[bytes] | None = None, write: Write | None = None) -> Turn:
         state, name = self.deps.state, self.provider.name
         proposals = Proposals()
-        tools = build_tools(self.deps, proposals)
+        tools = build_tools(self.deps, proposals, write)
         # Una sessione nata con altri strumenti non si riprende: il modello richiamerebbe quelli che non ci sono più.
         key = f"{name}:{','.join(sorted(t.name for t in tools))}"
         try:
@@ -61,6 +61,8 @@ class Agent:
             raise AgentError(f"Nessuna risposta in tempo ({self.timeout_s:g} s): riprova tra poco.") from None
         except ProviderError as e:
             raise AgentError(e.user_message) from e
+        finally:  # una scrittura partita non si interrompe: deve arrivare alla sua scheda con il Rollback
+            await asyncio.gather(*proposals.writes, return_exceptions=True)
         if result.session:
             state.set_session(key, result.session)  # sovrascrive anche la sessione di un altro fornitore
         return Turn(result.text, proposals.by_module, proposals.called, proposals.reads, result.session)

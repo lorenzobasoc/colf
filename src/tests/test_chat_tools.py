@@ -207,3 +207,42 @@ async def test_expense_service_down_still_saves_pillars(tmp_path):
         {"tipo": "drink", "data": "2026-12-09", "dati": {"drink_id": 2, "count": 3}}]})
     assert proposals.by_module["exp"].items is None and len(proposals.by_module["pil"].items) == 1
     assert any("servizio spese non disponibile" in e for e in out["errori"]) and "errore" not in out
+
+
+async def test_registra_writes_at_once_and_the_turn_goes_on(tmp_path):
+    written = []
+
+    async def write(module, proposal):
+        written.append((module.key, proposal.items))
+        return "scheda"
+
+    proposals = Proposals()
+    tools = {t.name: t for t in build_tools(make_deps(tmp_path), proposals, write)}
+    out = await tools["registra"].handler({"spese": [SPESA]})
+    assert [k for k, _ in written] == ["exp"] and out["continua"] and out["esito"] == ["scheda"]
+    await tools["registra"].handler({"spese": [SPESA]})
+    assert len(written) == 2 and proposals.by_module == {}
+
+
+async def test_registra_leaves_a_closing_write_to_the_end_of_the_turn(tmp_path):
+    class Closing:
+        key, write_field, write_schema = "mem", "ricordi", {}
+
+        def tools(self):
+            return []
+
+        def prepare(self, raw):
+            return raw, []
+
+        def closes(self, items):
+            return True
+
+    async def write(module, proposal):
+        raise AssertionError("va scritta a fine turno")
+
+    deps = make_deps(tmp_path)
+    deps.modules.append(Closing())
+    proposals = Proposals()
+    tools = {t.name: t for t in build_tools(deps, proposals, write)}
+    out = await tools["registra"].handler({"ricordi": [{"azione": "dimentica"}]})
+    assert "continua" not in out and proposals.by_module["mem"].items

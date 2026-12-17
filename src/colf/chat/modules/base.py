@@ -43,6 +43,8 @@ class Module(Protocol):
     def prepare(self, raw: list[dict]) -> tuple[list, list[str]]:
         """Valida le voci proposte dal modello -> (voci pronte, errori). Non scrive."""
 
+    # Facoltativo: `closes(items) -> bool`, vero se queste voci si scrivono a fine turno e senza risposta del modello.
+
     def write(self, items: list) -> list[Result]: ...
 
     def card(self, items: list, results: list[Result], errors: list[str]) -> str:

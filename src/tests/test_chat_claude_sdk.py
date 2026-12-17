@@ -210,3 +210,13 @@ async def test_a_new_session_that_fails_is_deleted_a_resumed_one_is_kept(deleted
     with pytest.raises(asyncio.CancelledError):
         await provider.run("x", "s", [SPEC], "vecchia")
     assert len(deleted) == 1 and broken.options.session_id is None
+
+
+async def test_final_tool_can_let_the_turn_go_on():
+    from colf.chat.providers.claude_sdk import _sdk_tool
+    for result, stops in (({"continua": True}, False), ({"ok": 1}, True)):
+        async def handler(args, result=result):
+            return result
+        done = []
+        await _sdk_tool(ToolSpec("f", "d", {"type": "object"}, handler, final=True), done).handler({})
+        assert bool(done) is stops

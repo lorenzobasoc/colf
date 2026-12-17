@@ -166,17 +166,25 @@ class ChatBot:
             if extra > 0:
                 await self._send(context, f"⚠️ Ne accetto al massimo {MAX_PHOTOS} per album: ignorate le altre {extra}.")
             typing = asyncio.create_task(self._typing(context))
+            writes = 0
+
+            async def write(module: Module, proposal) -> str:
+                nonlocal writes
+                writes += 1
+                return await self._write(context, module, proposal)
+
             try:
                 images = []
                 for photo in photos[:MAX_PHOTOS]:  # Telegram le comprime a JPEG, max 1280 px
                     file = await photo.get_file()
                     images.append(bytes(await file.download_as_bytearray()))
-                turn = await self.agent.run(text, images or None)
+                turn = await self.agent.run(text, images or None, write=write)
             except Exception as e:
                 if not isinstance(e, AgentError):
                     log.exception("errore imprevisto dell'agente")
                 self.state.reset()  # una sessione da riprendere rotta fallirebbe per sempre
-                await self._send(context, "⚠️ " + (e.user_message if isinstance(e, AgentError) else "Errore imprevisto: riprova."))
+                note = "\nQuello che vedi qui sopra è già stato eseguito: non ripetere la richiesta per intero." if writes else ""
+                await self._send(context, "⚠️ " + (e.user_message if isinstance(e, AgentError) else "Errore imprevisto: riprova.") + note)
                 return
             finally:
                 typing.cancel()
@@ -194,13 +202,13 @@ class ChatBot:
                 if key in turn.proposals:
                     await self._write(context, module, turn.proposals[key])
 
-    async def _write(self, context, module: Module, proposal) -> None:
-        """Scrive subito e manda il riepilogo, con il rollback se qualcosa è stato scritto."""
+    async def _write(self, context, module: Module, proposal) -> str:
+        """Scrive subito e manda il riepilogo, con il rollback se qualcosa è stato scritto. Torna l'esito per il modello."""
         kind, items, errors = module.key, proposal.items, proposal.errors
         if items is None:
             if errors:
                 await self._send(context, "⚠️ " + "\n".join(errors))
-            return
+            return "\n".join(errors)
         try:
             results = await asyncio.to_thread(module.write, items)
             card = module.card(items, results, errors)
@@ -209,16 +217,18 @@ class ChatBot:
             log.warning("scrittura %s non riuscita: %s", kind, e)
             if module.diary:
                 self._memo("action", f"Scrittura non riuscita: {e}", "error")
-            await self._send(context, f"⚠️ Scrittura non riuscita: {e}\n{module.hint(e)}")
-            return
+            failure = f"⚠️ Scrittura non riuscita: {e}\n{module.hint(e)}"
+            await self._send(context, failure)
+            return failure
         entry = self._memo("action", card, "written") if module.diary else None
         if not undo:
             await self._send(context, card)
-            return
+            return card
         token = secrets.token_urlsafe(8)
         sent = await self._send(context, card, cards.undo_keyboard(kind, token))
         self._offer_undo(context, token, {"kind": kind, "items": undo, "message_id": sent.message_id,
                                           "card": card, "entry": entry})
+        return card
 
     def _offer_undo(self, context, token: str, entry: dict) -> None:
         self.undo[token] = entry

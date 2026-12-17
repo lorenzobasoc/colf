@@ -31,7 +31,7 @@ def ensure_subscription(binary="claude", runner=subprocess.run) -> None:
 def _sdk_tool(spec: ToolSpec, done: list | None = None) -> sdk.SdkMcpTool:
     async def handler(args: dict) -> dict:
         result = await spec.handler(args)
-        if done is not None and spec.final and not result.get("errore") and not result.get("errori"):
+        if done is not None and spec.final and not result.get("errore") and not result.get("errori") and not result.get("continua"):
             done.append(spec.name)
         out = {"content": [{"type": "text", "text": json.dumps(result, ensure_ascii=False, default=str)}]}
         if isinstance(result, dict) and "errore" in result:

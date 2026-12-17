@@ -140,3 +140,9 @@ def test_unknown_profile(tmp_path):
     path.write_text('[agent]\nuse = "boh"\n[agent.a]\nprovider = "api"\n[router]\nprovider = "none"\n')
     with pytest.raises(ValueError, match="boh"):
         config.load(path)
+
+
+def test_final_tool_can_let_the_turn_go_on():
+    spec, _ = tool(final=True, result={"continua": True})
+    p, _ = make(call("leggi", {}), say("ecco il totale"))
+    assert run(p, [spec]).text == "ecco il totale"

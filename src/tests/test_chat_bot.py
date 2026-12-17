@@ -74,7 +74,7 @@ class FakeAgent:
     def __init__(self, *results):
         self.results, self.calls, self.images, self.gate = list(results), [], [], None
 
-    async def run(self, message, images=None):
+    async def run(self, message, images=None, write=None):
         self.calls.append(message)
         self.images.append(images)
         if self.gate:
@@ -478,3 +478,35 @@ async def test_rollback_after_restart_says_so_in_the_message(tmp_path):
 def test_to_html():
     from colf.chat.bot import to_html
     assert to_html("**ok** _sì_ `a<b` snake_case_x & 2*3") == "<b>ok</b> <i>sì</i> <code>a&lt;b</code> snake_case_x &amp; 2*3"
+
+
+class WritingAgent:
+    """Scrive durante il turno, poi risponde o fallisce."""
+
+    def __init__(self, then):
+        self.then, self.outcome = then, None
+
+    async def run(self, message, images=None, write=None):
+        module = SimpleNamespace(key="exp", diary=True)
+        self.outcome = await write(self.env.bot.modules["exp"], Proposal([ITEM], []))
+        if isinstance(self.then, Exception):
+            raise self.then
+        return self.then
+
+
+async def test_write_during_the_turn_then_text(tmp_path):
+    e = Env(tmp_path)
+    e.bot.agent = agent = WritingAgent(turn("questo mese sei a 300"))
+    agent.env = e
+    await e.bot.on_message(msg("cena, e a quanto sono?"), e.ctx)
+    card, answer = e.tg.sent
+    assert card["markup"] is not None and answer["text"] == "questo mese sei a 300"
+    assert agent.outcome == card["text"] and e.committed == [[ITEM]]
+
+
+async def test_error_after_a_write_warns_not_to_repeat_it(tmp_path):
+    e = Env(tmp_path)
+    e.bot.agent = agent = WritingAgent(AgentError("Nessuna risposta in tempo"))
+    agent.env = e
+    await e.bot.on_message(msg("cena"), e.ctx)
+    assert "non ripetere" in e.tg.sent[-1]["text"]

@@ -120,7 +120,8 @@ class ApiProvider:
                     history.append({"role": "tool", "tool_call_id": call["id"],
                                     "content": json.dumps(result, ensure_ascii=False, default=str)})
                     spec = specs.get(call["function"]["name"])
-                    done |= bool(spec and spec.final and not result.get("errore") and not result.get("errori"))
+                    done |= bool(spec and spec.final and not result.get("errore") and not result.get("errori")
+                                 and not result.get("continua"))
                 if done or not calls:
                     _save(session_id, history)  # solo a turno riuscito: un errore non lascia file
                     return AgentResult("" if done else reply.get("content") or "", session_id)

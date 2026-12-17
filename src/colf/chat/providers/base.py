@@ -9,7 +9,7 @@ class ToolSpec:
     description: str
     input_schema: dict  # JSON Schema
     handler: Callable[[dict], Awaitable[dict]]  # non solleva: gli errori tornano come {"errore": "..."}
-    final: bool = False  # se riesce senza errori il turno finisce lì, senza una risposta del modello
+    final: bool = False  # se riesce senza errori il turno finisce lì, senza una risposta del modello; "continua" nel risultato lo evita
 
 
 @dataclass(frozen=True)

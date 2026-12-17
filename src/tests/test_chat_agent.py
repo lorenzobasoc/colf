@@ -118,3 +118,16 @@ async def test_module_context_receives_the_message_and_reads_are_recorded(tmp_pa
     turn = await Agent(p, d, 5).run("cosa c'è?")
     assert Recorder.seen == ["cosa c'è?"] and "contesto del registratore" in p.calls[0]["system"]
     assert turn.reads == [("leggi_cose", {"anno": 2026})] and turn.session == "s7"
+
+
+async def test_a_write_in_progress_finishes_even_if_the_turn_times_out(tmp_path):
+    finished = []
+
+    async def write(module, proposal):
+        await asyncio.sleep(0.2)
+        finished.append(module.key)
+        return "ok"
+
+    with pytest.raises(AgentError):
+        await Agent(FakeProvider(), deps(tmp_path), 0.1).run("cena", write=write)
+    assert finished == ["exp"]

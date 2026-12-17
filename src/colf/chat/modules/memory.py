@@ -112,6 +112,10 @@ class MemoryModule:
                 errors.append(f"ricordo {i + 1}: {e}")
         return items, errors
 
+    def closes(self, items: list[dict]) -> bool:
+        """Dimenticare chiude il turno: azzera la sessione, e una risposta dopo ripeterebbe il testo dimenticato."""
+        return any(item["action"] == "dimentica" for item in items)
+
     def write(self, items: list[dict]) -> list[Result]:
         results = []
         for item in items:
